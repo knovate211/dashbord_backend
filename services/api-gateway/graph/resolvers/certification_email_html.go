@@ -15,7 +15,7 @@ func certificationLinkHTML(name, examTitle, examURL, expiresOn string) string {
 	esc := template.HTMLEscapeString
 	return plainEmail(fmt.Sprintf(`
     <tr><td style="padding:32px 32px 8px;">
-      <p style="margin:0 0 4px;font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:#b5701f;font-weight:700;">Knovate Certification</p>
+      <p style="margin:0 0 4px;font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:#b5701f;font-weight:700;">Knovete Certification</p>
       <h1 style="margin:0;font-size:24px;line-height:1.25;color:#2b2620;">Your exam is ready</h1>
     </td></tr>
     <tr><td style="padding:12px 32px 0;font-size:15px;line-height:1.6;color:#4a443c;">
@@ -43,7 +43,7 @@ func certificationLinkHTML(name, examTitle, examURL, expiresOn string) string {
       <p style="margin:0;color:#6c6455;font-size:13px;">If the button does not work, paste this into your browser:<br>
         <span style="word-break:break-all;color:#b5701f;">%s</span></p>
     </td></tr>`,
-		esc(name), esc(examTitle), esc(examURL), esc(expiresOn), esc(examURL)), "  <p style=\"max-width:560px;margin:16px auto 0;font-size:12px;color:#8a8175;text-align:center;\">You are receiving this because you registered for a Knovate certification exam.</p>\n")
+		esc(name), esc(examTitle), esc(examURL), esc(expiresOn), esc(examURL)), "  <p style=\"max-width:560px;margin:16px auto 0;font-size:12px;color:#8a8175;text-align:center;\">You are receiving this because you registered for a Knovete certification exam.</p>\n")
 }
 
 // certificationResendText is the plain-text body used when staff resend a link.
@@ -52,6 +52,6 @@ func certificationResendText(name, examTitle, examURL, expiresOn string) string 
 	fmt.Fprintf(&b, "Hi %s,\n\n", name)
 	fmt.Fprintf(&b, "Here is your link for the %s exam again.\n\n", examTitle)
 	fmt.Fprintf(&b, "Start the exam: %s\n\n", examURL)
-	fmt.Fprintf(&b, "It is valid until %s. The link is personal to you — please do not share it.\n\nKnovate", expiresOn)
+	fmt.Fprintf(&b, "It is valid until %s. The link is personal to you — please do not share it.\n\nKnovete", expiresOn)
 	return b.String()
 }

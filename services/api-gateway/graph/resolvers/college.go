@@ -82,57 +82,7 @@ func NewCollegeHandler(ctx context.Context, pool *pgxpool.Pool, log *zap.Logger,
 		// network keeps that theoretical.
 		codeLimit: newRateLimiter(10, 10*time.Minute),
 	}
-	if err := h.ensureTables(ctx); err != nil {
-		return nil, err
-	}
 	return h, nil
-}
-
-func (h *CollegeHandler) ensureTables(ctx context.Context) error {
-	_, err := h.Pool.Exec(ctx, `
-		CREATE TABLE IF NOT EXISTS colleges (
-			id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-			name       TEXT NOT NULL,
-			city       TEXT NOT NULL DEFAULT '',
-			-- What students type to link themselves. Upper-case, unambiguous letters.
-			join_code  TEXT NOT NULL UNIQUE,
-			created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-		);
-
-		CREATE TABLE IF NOT EXISTS college_staff (
-			college_id UUID NOT NULL REFERENCES colleges(id) ON DELETE CASCADE,
-			user_id    UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-			added_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
-			PRIMARY KEY (college_id, user_id)
-		);
-
-		CREATE TABLE IF NOT EXISTS college_students (
-			college_id UUID NOT NULL REFERENCES colleges(id) ON DELETE CASCADE,
-			user_id    UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-			roll_no    TEXT NOT NULL DEFAULT '',
-			branch     TEXT NOT NULL DEFAULT '',
-			year       TEXT NOT NULL DEFAULT '',
-			-- 'pending': the college listed them, they have not said yes yet.
-			status     TEXT NOT NULL CHECK (status IN ('pending', 'linked')),
-			invited_at TIMESTAMPTZ,
-			linked_at  TIMESTAMPTZ,
-			PRIMARY KEY (college_id, user_id)
-		);
-		-- A student belongs to at most one college at a time.
-		CREATE UNIQUE INDEX IF NOT EXISTS college_students_one_linked
-			ON college_students (user_id) WHERE status = 'linked';
-
-		CREATE TABLE IF NOT EXISTS college_access_log (
-			id         BIGSERIAL PRIMARY KEY,
-			college_id UUID NOT NULL REFERENCES colleges(id) ON DELETE CASCADE,
-			viewer_id  UUID NOT NULL,
-			action     TEXT NOT NULL,
-			detail     TEXT NOT NULL DEFAULT '',
-			at         TIMESTAMPTZ NOT NULL DEFAULT now()
-		);
-		CREATE INDEX IF NOT EXISTS college_access_log_college ON college_access_log (college_id, at DESC);
-	`)
-	return err
 }
 
 // ServeHTTP routes /api/college/*. Every path needs a session (the gateway's
@@ -168,8 +118,7 @@ func (h *CollegeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// ── Admin side ──
 	case parts[0] == "admin":
-		if role != "admin" {
-			writeErr(w, http.StatusForbidden, "admin only")
+		if !requireRole(w, role, "admin only", "admin") {
 			return
 		}
 		h.admin(w, r, userID, parts[1:])
@@ -182,7 +131,7 @@ func (h *CollegeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		collegeID, collegeName, joinCode, err := h.staffCollege(ctx, userID)
 		if errors.Is(err, pgx.ErrNoRows) {
-			writeErr(w, http.StatusForbidden, "your account is not attached to a college yet — ask Knovate to add you")
+			writeErr(w, http.StatusForbidden, "your account is not attached to a college yet — ask Knovete to add you")
 			return
 		}
 		if err != nil {
@@ -785,7 +734,7 @@ func (h *CollegeHandler) students(w http.ResponseWriter, r *http.Request, viewer
 // POST /api/college/roster {rows:[{email, rollNo, branch, year}]}
 //
 // Creates pending requests only — a student is never linked without saying
-// yes. Emails that are not Knovate student accounts are reported back, not
+// yes. Emails that are not Knovete student accounts are reported back, not
 // created: this view does not make accounts.
 func (h *CollegeHandler) roster(w http.ResponseWriter, r *http.Request, viewerID, collegeID string) {
 	var body struct {
@@ -1018,7 +967,7 @@ func (h *CollegeHandler) addStaff(w http.ResponseWriter, r *http.Request, colleg
 	var userID, role, name string
 	err := h.Pool.QueryRow(ctx, `SELECT id::text, role, name FROM users WHERE lower(email) = $1`, email).Scan(&userID, &role, &name)
 	if errors.Is(err, pgx.ErrNoRows) {
-		writeErr(w, http.StatusNotFound, "no Knovate account uses that email — create the user first, then add them here")
+		writeErr(w, http.StatusNotFound, "no Knovete account uses that email — create the user first, then add them here")
 		return
 	}
 	if err != nil {

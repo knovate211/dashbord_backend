@@ -67,116 +67,7 @@ func NewReferralHandler(ctx context.Context, pool *pgxpool.Pool, log *zap.Logger
 		ipLimiter:    newRateLimiter(pkgconfig.EnvInt("REFERRAL_IP_LIMIT", 0), envMinutes("REFERRAL_IP_WINDOW_MIN", 10)),
 		emailLimiter: newRateLimiter(pkgconfig.EnvInt("REFERRAL_EMAIL_LIMIT", 10), time.Hour),
 	}
-	if err := h.ensureTables(ctx); err != nil {
-		return nil, err
-	}
 	return h, nil
-}
-
-func (h *ReferralHandler) ensureTables(ctx context.Context) error {
-	_, err := h.Pool.Exec(ctx, `
-		-- One row. Every number the programme runs on lives here so staff can
-		-- change the offer without a deploy.
-		CREATE TABLE IF NOT EXISTS referral_program (
-			id                      INT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
-			is_active               BOOLEAN NOT NULL DEFAULT false,
-			-- What the referrer earns, per kind of purchase. Ticket sizes differ
-			-- by ~10x between a course and an exam, so the rewards do too.
-			course_reward_paise     BIGINT  NOT NULL DEFAULT 50000,
-			exam_reward_paise       BIGINT  NOT NULL DEFAULT 20000,
-			-- What the friend saves. Percent of the order, capped in rupees so a
-			-- percentage on an expensive course cannot run away.
-			friend_discount_percent NUMERIC(5,2) NOT NULL DEFAULT 10 CHECK (friend_discount_percent >= 0 AND friend_discount_percent <= 100),
-			friend_discount_cap_paise BIGINT NOT NULL DEFAULT 150000,
-			-- No reward below this order value.
-			min_order_paise         BIGINT  NOT NULL DEFAULT 100000,
-			-- The most one referrer can earn in a rolling month before their
-			-- conversions are held for review rather than approved.
-			monthly_cap_paise       BIGINT  NOT NULL DEFAULT 1000000,
-			attribution_days        INT     NOT NULL DEFAULT 90 CHECK (attribution_days BETWEEN 1 AND 365),
-			terms_url               TEXT    NOT NULL DEFAULT '/referrals#terms',
-			updated_at              TIMESTAMPTZ NOT NULL DEFAULT now()
-		);
-		INSERT INTO referral_program (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
-
-		CREATE TABLE IF NOT EXISTS referrers (
-			id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-			-- The code in the URL. Readable, because people read these aloud.
-			code         TEXT NOT NULL UNIQUE,
-			name         TEXT NOT NULL,
-			-- One address, one code, forever: asking again returns the same link
-			-- rather than fragmenting someone's referrals across two codes.
-			email        TEXT NOT NULL UNIQUE,
-			phone        TEXT NOT NULL DEFAULT '',
-			-- Set when the referrer is also a learner, so the student app can
-			-- show them their own code without asking for it again.
-			user_id      UUID,
-			upi_id       TEXT NOT NULL DEFAULT '',
-			-- Collected only once payouts cross the tax threshold.
-			pan          TEXT NOT NULL DEFAULT '',
-			is_blocked   BOOLEAN NOT NULL DEFAULT false,
-			notes        TEXT NOT NULL DEFAULT '',
-			created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
-			updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
-		);
-		CREATE INDEX IF NOT EXISTS idx_referrers_email ON referrers(lower(email));
-		CREATE INDEX IF NOT EXISTS idx_referrers_user  ON referrers(user_id);
-
-		-- Traffic, so a link that nobody opens is distinguishable from a link
-		-- that everybody opens and nobody buys from. The IP is hashed: it is
-		-- needed to spot one person clicking their own link a hundred times,
-		-- not to identify anybody.
-		CREATE TABLE IF NOT EXISTS referral_clicks (
-			id         BIGSERIAL PRIMARY KEY,
-			code       TEXT NOT NULL,
-			at         TIMESTAMPTZ NOT NULL DEFAULT now(),
-			ip_hash    TEXT NOT NULL DEFAULT '',
-			user_agent TEXT NOT NULL DEFAULT '',
-			path       TEXT NOT NULL DEFAULT ''
-		);
-		CREATE INDEX IF NOT EXISTS idx_referral_clicks_code ON referral_clicks(code, at DESC);
-
-		CREATE TABLE IF NOT EXISTS referral_conversions (
-			id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-			referrer_id   UUID NOT NULL REFERENCES referrers(id) ON DELETE RESTRICT,
-			code          TEXT NOT NULL,
-			kind          TEXT NOT NULL CHECK (kind IN ('course', 'certification')),
-			-- The enrolment order or exam registration this reward is owed on.
-			-- One reward per purchase, enforced by the unique index below.
-			order_id      UUID NOT NULL,
-			friend_name   TEXT NOT NULL DEFAULT '',
-			friend_email  TEXT NOT NULL,
-			item_name     TEXT NOT NULL DEFAULT '',
-			order_paise   BIGINT NOT NULL DEFAULT 0,
-			discount_paise BIGINT NOT NULL DEFAULT 0,
-			reward_paise  BIGINT NOT NULL DEFAULT 0,
-			-- pending → approved → paid, with rejected and reversed as exits.
-			status        TEXT NOT NULL DEFAULT 'pending'
-			              CHECK (status IN ('pending', 'approved', 'paid', 'rejected', 'reversed')),
-			-- Why a human should look: self-referral near-miss, over the monthly
-			-- cap, repeat address. Empty means nothing stood out.
-			flags         TEXT NOT NULL DEFAULT '',
-			reason        TEXT NOT NULL DEFAULT '',
-			approved_by   TEXT NOT NULL DEFAULT '',
-			approved_at   TIMESTAMPTZ,
-			paid_at       TIMESTAMPTZ,
-			payout_ref    TEXT NOT NULL DEFAULT '',
-			created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
-			updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
-		);
-		CREATE UNIQUE INDEX IF NOT EXISTS idx_referral_conv_order ON referral_conversions(kind, order_id);
-		CREATE INDEX IF NOT EXISTS idx_referral_conv_referrer ON referral_conversions(referrer_id, created_at DESC);
-		CREATE INDEX IF NOT EXISTS idx_referral_conv_status ON referral_conversions(status);
-		-- One reward per friend per kind: a second course bought by the same
-		-- person does not pay the referrer twice.
-		CREATE UNIQUE INDEX IF NOT EXISTS idx_referral_conv_friend
-			ON referral_conversions(lower(friend_email), kind)
-			WHERE status <> 'reversed';
-	`)
-	if err != nil {
-		return fmt.Errorf("create referral tables: %w", err)
-	}
-	return nil
 }
 
 // ─── Programme settings ───────────────────────────────────────────────────────
@@ -843,7 +734,7 @@ func (h *ReferralHandler) sendLinkEmail(name, email, code string, p referralProg
 	link := h.siteBase + "/r/" + code
 	text := fmt.Sprintf(`Hi %s,
 
-Here is your Knovate referral link:
+Here is your Knovete referral link:
 
 %s
 
@@ -855,10 +746,10 @@ We pay by UPI once the purchase is confirmed. You can check your referrals any
 time at %s/referrals/status — you will need this link's code, %s, and this email
 address.
 
-Knovate`, name, link, p.FriendDiscountPercent, p.CourseRewardPaise/100, p.ExamRewardPaise/100, h.siteBase, code)
+Knovete`, name, link, p.FriendDiscountPercent, p.CourseRewardPaise/100, p.ExamRewardPaise/100, h.siteBase, code)
 
 	go func() {
-		if err := h.Mailer.deliver([]string{email}, "", "Your Knovate referral link", text,
+		if err := h.Mailer.deliver([]string{email}, "", "Your Knovete referral link", text,
 			referralLinkHTML(name, link, code, p), email); err != nil {
 			h.Log.Error("referral link email failed", zap.String("email", email), zap.Error(err))
 		}
@@ -881,7 +772,7 @@ Good news — %s just enrolled in %s using your referral link.
 You have earned ₹%d. We check each referral before paying, and send payouts by
 UPI. Nothing more for you to do.
 
-Knovate`, name, friend, itemName, rewardPaise/100)
+Knovete`, name, friend, itemName, rewardPaise/100)
 
 	go func() {
 		if err := h.Mailer.deliver([]string{email}, "", "You earned a referral reward", text,
@@ -931,6 +822,6 @@ func hashIP(ip string) string {
 	if ip == "" {
 		return ""
 	}
-	sum := sha256.Sum256([]byte("knovate-referral:" + ip))
+	sum := sha256.Sum256([]byte("knovete-referral:" + ip))
 	return hex.EncodeToString(sum[:8])
 }

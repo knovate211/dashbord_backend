@@ -42,8 +42,7 @@ func (h *RecruiterHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
-	if role != "recruiter" && role != "admin" {
-		writeErr(w, http.StatusForbidden, "recruiter access required")
+	if !requireRole(w, role, "recruiter access required", "admin", "recruiter") {
 		return
 	}
 
@@ -164,8 +163,7 @@ func (h *RecruiterHandler) guardShortlist(w http.ResponseWriter, r *http.Request
 }
 
 func (h *RecruiterHandler) adminOnly(w http.ResponseWriter, r *http.Request, role string, next func(http.ResponseWriter, *http.Request)) {
-	if role != "admin" {
-		writeErr(w, http.StatusForbidden, "admin access required")
+	if !requireRole(w, role, "admin access required", "admin") {
 		return
 	}
 	next(w, r)

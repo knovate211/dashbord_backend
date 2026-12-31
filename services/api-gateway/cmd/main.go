@@ -164,9 +164,6 @@ func main() {
 			// Saving or deleting a problem drops problem-service's cached copies.
 			Problems: problemv1.NewProblemServiceClient(probConn),
 		}
-		if err := adminHandler.EnsureAuditTable(context.Background()); err != nil {
-			log.Error("admin audit table init failed — admin actions will not be logged", zap.Error(err))
-		}
 		mux.Handle("/api/admin/", adminHandler)
 		log.Info("admin REST endpoints registered at /api/admin/")
 
@@ -228,6 +225,14 @@ func main() {
 			log.Error("integrity handler init failed — integrity report disabled", zap.Error(err))
 		} else {
 			mux.Handle("/api/integrity/", integrityHandler)
+			// Webcam photos and screen frames are deleted after this many days;
+			// the consent screen tells candidates the same number.
+			integrityHandler.StartCaptureSweeper(context.Background(),
+				time.Duration(pkgconfig.EnvInt("PROCTOR_CAPTURE_RETENTION_DAYS", 30))*24*time.Hour)
+			// The AI-code signal compares answers with Gemini's own solution.
+			if aiRef := resolvers.NewAIMentorHandler(log); aiRef.Enabled() {
+				integrityHandler.AI = aiRef.Complete
+			}
 			log.Info("integrity endpoints registered at /api/integrity/")
 		}
 

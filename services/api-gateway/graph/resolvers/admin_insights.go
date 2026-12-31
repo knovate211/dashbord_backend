@@ -23,29 +23,6 @@ import (
 // Audit log
 // ─────────────────────────────────────────────────────────────────────────────
 
-// EnsureAuditTable creates the audit table. Called once at startup; a failure
-// is logged but not fatal — the admin panel still works, it just stops
-// recording who did what.
-func (h *AdminHandler) EnsureAuditTable(ctx context.Context) error {
-	_, err := h.Pool.Exec(ctx, `
-		CREATE TABLE IF NOT EXISTS admin_audit_log (
-			id          BIGSERIAL PRIMARY KEY,
-			actor_id    TEXT        NOT NULL DEFAULT '',
-			actor_email TEXT        NOT NULL DEFAULT '',
-			action      TEXT        NOT NULL,
-			-- The affected user's id and email are copied in rather than
-			-- referenced, so the entry survives the user being deleted.
-			target_id    TEXT        NOT NULL DEFAULT '',
-			target_email TEXT        NOT NULL DEFAULT '',
-			detail      JSONB       NOT NULL DEFAULT '{}',
-			created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
-		);
-		CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit_log(created_at DESC);
-		CREATE INDEX IF NOT EXISTS idx_admin_audit_action  ON admin_audit_log(action);
-	`)
-	return err
-}
-
 // audit records one admin action. It never fails the request: losing an audit
 // row is bad, but refusing to delete a user because the log insert failed is
 // worse.

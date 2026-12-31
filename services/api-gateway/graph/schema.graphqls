@@ -327,6 +327,8 @@ type Proctoring {
   tabSwitchLimit: Int
   blockCopyPaste: Boolean
   webcam: Boolean
+  captureWebcam: Boolean
+  requireScreenShare: Boolean
 }
 
 type AttemptState {

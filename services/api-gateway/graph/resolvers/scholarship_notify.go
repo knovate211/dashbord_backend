@@ -229,7 +229,7 @@ func (m *scholarshipMailer) deliver(to []string, replyTo, subject, body, html, l
 			// before HTML — and the text part is not a formality. Some
 			// corporate filters strip HTML entirely, and a candidate whose
 			// mail client shows them an empty message has lost their test.
-			const boundary = "knovate-scholarship-boundary"
+			const boundary = "knovete-scholarship-boundary"
 			headers = append(headers,
 				"Subject: "+subject,
 				"MIME-Version: 1.0",

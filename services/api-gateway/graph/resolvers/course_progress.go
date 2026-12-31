@@ -37,22 +37,9 @@ const (
 	maxLessonIDSize = 200
 )
 
-// NewCourseProgressHandler wires the handler and ensures its table exists.
+// NewCourseProgressHandler wires the handler. Its tables come from the api-gateway migrations.
 func NewCourseProgressHandler(ctx context.Context, pool *pgxpool.Pool, log *zap.Logger) (*CourseProgressHandler, error) {
-	h := &CourseProgressHandler{Pool: pool, Log: log}
-	_, err := pool.Exec(ctx, `
-		CREATE TABLE IF NOT EXISTS course_progress (
-			user_id     TEXT NOT NULL,
-			course_key  TEXT NOT NULL,
-			max_index   INTEGER NOT NULL DEFAULT 0,
-			last_lesson TEXT NOT NULL DEFAULT '',
-			updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
-			PRIMARY KEY (user_id, course_key)
-		)`)
-	if err != nil {
-		return nil, err
-	}
-	return h, nil
+	return &CourseProgressHandler{Pool: pool, Log: log}, nil
 }
 
 func (h *CourseProgressHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {

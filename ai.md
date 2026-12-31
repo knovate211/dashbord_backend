@@ -7,7 +7,7 @@ Keep this file current when architecture, ports, env vars or workflows change.
 
 ## 1. What this is
 
-Go microservices backend for the **Skillofide / Knovate** learning platform:
+Go microservices backend for the **Skillofide / Knovete** learning platform:
 coding practice with a real judge, course quizzes, timed assessments
 (scholarship, hiring, certification), admin panel, recruiter portal, live-class
 attendance, and paid enrolment via Cashfree.

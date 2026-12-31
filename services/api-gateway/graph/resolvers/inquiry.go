@@ -55,49 +55,7 @@ func NewInquiryHandler(ctx context.Context, pool *pgxpool.Pool, log *zap.Logger)
 		emailLimiter: newRateLimiter(pkgconfig.EnvInt("INQUIRY_EMAIL_LIMIT", 5), time.Hour),
 		mailer:       newMailer(log),
 	}
-	if err := h.ensureTable(ctx); err != nil {
-		return nil, err
-	}
 	return h, nil
-}
-
-func (h *InquiryHandler) ensureTable(ctx context.Context) error {
-	_, err := h.Pool.Exec(ctx, `
-		CREATE TABLE IF NOT EXISTS inquiries (
-			id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-			name       TEXT NOT NULL,
-			email      TEXT NOT NULL,
-			phone      TEXT NOT NULL DEFAULT '',
-			whatsapp   TEXT NOT NULL DEFAULT '',
-			interest   TEXT NOT NULL DEFAULT '',
-			message    TEXT NOT NULL DEFAULT '',
-			-- Which form it came from: contact | demo | register | other.
-			source     TEXT NOT NULL DEFAULT 'other',
-			page_url   TEXT NOT NULL DEFAULT '',
-			status     TEXT NOT NULL DEFAULT 'new'
-			           CHECK (status IN ('new', 'contacted', 'closed', 'spam')),
-			notes      TEXT NOT NULL DEFAULT '',
-			created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-			updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
-		);
-		CREATE INDEX IF NOT EXISTS idx_inquiries_created ON inquiries(created_at DESC);
-		CREATE INDEX IF NOT EXISTS idx_inquiries_status  ON inquiries(status);
-
-		-- CREATE TABLE IF NOT EXISTS is a no-op once the table exists, so new
-		-- columns need their own ALTER to reach databases created earlier.
-		ALTER TABLE inquiries ADD COLUMN IF NOT EXISTS whatsapp TEXT NOT NULL DEFAULT '';
-
-		-- Company leads for the hiring-test platform (the /hire page).
-		-- Empty for learner enquiries.
-		ALTER TABLE inquiries ADD COLUMN IF NOT EXISTS company       TEXT NOT NULL DEFAULT '';
-		ALTER TABLE inquiries ADD COLUMN IF NOT EXISTS job_title     TEXT NOT NULL DEFAULT '';
-		ALTER TABLE inquiries ADD COLUMN IF NOT EXISTS company_size  TEXT NOT NULL DEFAULT '';
-		ALTER TABLE inquiries ADD COLUMN IF NOT EXISTS hiring_volume TEXT NOT NULL DEFAULT '';
-	`)
-	if err != nil {
-		return fmt.Errorf("create inquiries table: %w", err)
-	}
-	return nil
 }
 
 // ─── Public submission ────────────────────────────────────────────────────────

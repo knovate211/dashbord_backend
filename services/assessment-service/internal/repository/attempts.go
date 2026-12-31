@@ -36,6 +36,24 @@ type querier interface {
 	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 	QueryRow(context.Context, string, ...any) pgx.Row
+	SendBatch(context.Context, *pgx.Batch) pgx.BatchResults
+}
+
+// execBatch sends every queued statement in one round trip and returns the
+// first statement's error, if any. Statements still run in queue order, inside
+// q's transaction when q is one.
+func execBatch(ctx context.Context, q querier, b *pgx.Batch) error {
+	if b.Len() == 0 {
+		return nil
+	}
+	br := q.SendBatch(ctx, b)
+	for i := 0; i < b.Len(); i++ {
+		if _, err := br.Exec(); err != nil {
+			br.Close()
+			return err
+		}
+	}
+	return br.Close()
 }
 
 // attemptCtx is the attempt joined with the assessment settings that govern it.
@@ -313,15 +331,19 @@ func (r *Repo) StartAttempt(ctx context.Context, req *assessmentv1.StartAttemptR
 		return "", fmt.Errorf("insert attempt: %w", err)
 	}
 
+	// One round trip for the whole paper instead of one per question: this
+	// runs for every candidate the moment an exam opens.
+	batch := &pgx.Batch{}
 	for _, q := range paper {
-		if _, err := tx.Exec(ctx, `
+		batch.Queue(`
 			INSERT INTO attempt_questions (attempt_id, section_id, kind, mcq_question_id,
 				problem_id, order_index, marks, option_order, grading_status)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8::uuid[], $9)
 		`, attemptID, q.SectionID, q.Kind, nullable(q.McqQuestionID), nullable(q.ProblemID),
-			q.OrderIndex, q.Marks, q.OptionOrder, initialGradingStatus(q.Kind)); err != nil {
-			return "", fmt.Errorf("insert attempt question: %w", err)
-		}
+			q.OrderIndex, q.Marks, q.OptionOrder, initialGradingStatus(q.Kind))
+	}
+	if err := execBatch(ctx, tx, batch); err != nil {
+		return "", fmt.Errorf("insert attempt question: %w", err)
 	}
 
 	if inviteID != "" {

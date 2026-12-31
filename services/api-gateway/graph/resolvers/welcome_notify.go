@@ -79,7 +79,7 @@ func (m *userMailer) deliver(name, email, password string) error {
 	body := strings.Join([]string{
 		greeting,
 		"",
-		"An account has been created for you on the Knovate learning portal.",
+		"An account has been created for you on the Knovete learning portal.",
 		"Here are your sign-in details:",
 		"",
 		"  Login page:  " + m.loginURL,
@@ -92,13 +92,13 @@ func (m *userMailer) deliver(name, email, password string) error {
 		"",
 		"If you were not expecting this email, you can ignore it.",
 		"",
-		"— The Knovate team",
+		"— The Knovete team",
 	}, "\n")
 
 	msg := []byte(strings.Join([]string{
 		"From: " + m.from,
 		"To: " + email,
-		"Subject: Your Knovate account is ready",
+		"Subject: Your Knovete account is ready",
 		"MIME-Version: 1.0",
 		"Content-Type: text/plain; charset=UTF-8",
 		"",

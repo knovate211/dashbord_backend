@@ -44,7 +44,7 @@ func TestResultsWithheld(t *testing.T) {
 // exactly how this leaks back, so the check is per-field and explicit.
 func TestRedactWithheldLeavesNoMarks(t *testing.T) {
 	s := &assessmentv1.AttemptSummary{
-		AssessmentName: "Knovate Scholarship Test",
+		AssessmentName: "Knovete Scholarship Test",
 		Status:         "evaluated",
 		SubmittedAt:    "2026-08-20T16:00:00Z",
 		Purpose:        "scholarship",

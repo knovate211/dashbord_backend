@@ -32,7 +32,7 @@ import (
 //
 // It is the second unauthenticated write endpoint in the gateway, after
 // /api/inquiries, and it deliberately mirrors that handler's shape — its own
-// pool, ensureTable at boot, honeypot, per-IP rate limiting, every field
+// pool, honeypot, per-IP rate limiting, every field
 // length-capped before it reaches Postgres. What it adds over an enquiry is
 // consequence: an apply call provisions a user, grants an assessment invite and
 // mints a credential. Three rules follow from that, and each is load-bearing:
@@ -111,88 +111,7 @@ func NewScholarshipHandler(ctx context.Context, pool *pgxpool.Pool, log *zap.Log
 		emailLimiter: newRateLimiter(pkgconfig.EnvInt("SCHOLARSHIP_EMAIL_LIMIT", 5), time.Hour),
 		mailer:       newScholarshipMailer(log),
 	}
-	if err := h.ensureTable(ctx); err != nil {
-		return nil, err
-	}
 	return h, nil
-}
-
-func (h *ScholarshipHandler) ensureTable(ctx context.Context) error {
-	_, err := h.Pool.Exec(ctx, `
-		CREATE TABLE IF NOT EXISTS scholarship_programs (
-			id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-			-- Matches the marketing catalog's course id and user_courses.course_id,
-			-- so "the course they applied for" and "the course they enrol on" are
-			-- the same string everywhere.
-			course_id     TEXT        NOT NULL UNIQUE,
-			course_name   TEXT        NOT NULL,
-			-- FK-by-convention into assessments, matching how section_questions
-			-- already references problem-service.
-			assessment_id UUID        NOT NULL,
-			is_active     BOOLEAN     NOT NULL DEFAULT true,
-			opens_at      TIMESTAMPTZ,
-			closes_at     TIMESTAMPTZ,
-			-- 0 = unlimited.
-			seats         INT         NOT NULL DEFAULT 0,
-			-- [{"minPercent":80,"awardPercent":100}, …], highest first.
-			award_slabs   JSONB       NOT NULL DEFAULT '[]',
-			created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
-			updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
-		);
-
-		CREATE TABLE IF NOT EXISTS scholarship_applications (
-			id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-			program_id       UUID NOT NULL REFERENCES scholarship_programs(id) ON DELETE RESTRICT,
-			course_id        TEXT NOT NULL,
-
-			name             TEXT NOT NULL,
-			email            TEXT NOT NULL,
-			phone            TEXT NOT NULL DEFAULT '',
-			whatsapp         TEXT NOT NULL DEFAULT '',
-			qualification    TEXT NOT NULL DEFAULT '',
-			college          TEXT NOT NULL DEFAULT '',
-			graduation_year  INT,
-			city             TEXT NOT NULL DEFAULT '',
-
-			source           TEXT  NOT NULL DEFAULT 'scholarship',
-			page_url         TEXT  NOT NULL DEFAULT '',
-			utm              JSONB NOT NULL DEFAULT '{}',
-
-			user_id          UUID,
-			assessment_id    UUID,
-			invite_id        UUID,
-			-- Reserved. The authoritative link to an attempt is
-			-- (assessment_id, user_id), which is already known the moment the
-			-- application is written — so nothing has to write this column back
-			-- after the candidate starts, and no push path can fall behind.
-			attempt_id       UUID,
-
-			-- Only the digest is stored. The raw token exists in the redirect
-			-- URL and the email, and nowhere else.
-			claim_token_hash TEXT UNIQUE,
-			claim_expires_at TIMESTAMPTZ,
-			claimed_at       TIMESTAMPTZ,
-
-			status           TEXT NOT NULL DEFAULT 'applied'
-			                 CHECK (status IN ('applied', 'invited', 'started', 'submitted',
-			                                   'evaluated', 'awarded', 'rejected', 'expired')),
-			award_percent    INT,
-			notes            TEXT NOT NULL DEFAULT '',
-			created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
-			updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
-		);
-
-		-- One application per person per programme; re-applying updates in place.
-		CREATE UNIQUE INDEX IF NOT EXISTS uq_scholarship_app_email_program
-			ON scholarship_applications (lower(email), program_id);
-		CREATE INDEX IF NOT EXISTS idx_scholarship_apps_status  ON scholarship_applications(status);
-		CREATE INDEX IF NOT EXISTS idx_scholarship_apps_created ON scholarship_applications(created_at DESC);
-		CREATE INDEX IF NOT EXISTS idx_scholarship_apps_program ON scholarship_applications(program_id);
-	`)
-	if err != nil {
-		return fmt.Errorf("create scholarship tables: %w", err)
-	}
-	return nil
 }
 
 // ─── Routing ──────────────────────────────────────────────────────────────────
@@ -738,7 +657,7 @@ func (h *ScholarshipHandler) handleClaim(w http.ResponseWriter, r *http.Request)
 		h.Log.Warn("scholarship claim refused for existing account",
 			zap.String("email", email), zap.String("role", role))
 		writeErr(w, http.StatusConflict,
-			"you already have a Knovate account — sign in with your password to take this test (use \"Forgot password\" if you need to set one)")
+			"you already have a Knovete account — sign in with your password to take this test (use \"Forgot password\" if you need to set one)")
 		return
 	}
 

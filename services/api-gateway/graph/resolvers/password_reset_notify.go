@@ -59,7 +59,7 @@ func (m *resetMailer) sendCode(email, name, code string) {
 	body := strings.Join([]string{
 		greeting,
 		"",
-		"Here is the code to reset your Knovate password:",
+		"Here is the code to reset your Knovete password:",
 		"",
 		"    " + code,
 		"",
@@ -72,7 +72,7 @@ func (m *resetMailer) sendCode(email, name, code string) {
 	msg := []byte(strings.Join([]string{
 		"From: " + m.from,
 		"To: " + email,
-		"Subject: Your Knovate password reset code",
+		"Subject: Your Knovete password reset code",
 		"MIME-Version: 1.0",
 		"Content-Type: text/plain; charset=UTF-8",
 		"",

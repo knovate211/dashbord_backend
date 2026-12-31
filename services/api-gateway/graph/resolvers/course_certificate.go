@@ -3,7 +3,6 @@ package resolvers
 import (
 	"context"
 	"errors"
-	"sync"
 
 	"github.com/jackc/pgx/v5"
 	"go.uber.org/zap"
@@ -19,8 +18,6 @@ import (
 // Progress is reported by the course viewer, so this certifies that the
 // syllabus was worked through, not that it was examined — the certificate's
 // wording says "completed", and only an exam certificate says "passed".
-
-var courseCertIndexOnce sync.Once
 
 // courseCertificateTitle is the title printed on a course certificate.
 func courseCertificateTitle(courseKey string) (string, bool) {
@@ -44,16 +41,8 @@ func (h *CourseProgressHandler) issueCourseCertificate(ctx context.Context, user
 	if !ok {
 		return "", nil
 	}
-	// One course certificate per learner and course; the index makes a race
-	// between two tabs harmless. Created lazily because the certificates
-	// table belongs to the certification handler.
-	courseCertIndexOnce.Do(func() {
-		if _, err := h.Pool.Exec(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS certificates_course_once
-			ON certificates (user_id, title) WHERE source = 'course'`); err != nil {
-			h.Log.Warn("course certificate index", zap.Error(err))
-		}
-	})
-
+	// One course certificate per learner and course: the certificates_course_once
+	// index (api-gateway migration 001) makes a race between two tabs harmless.
 	var id string
 	err := h.Pool.QueryRow(ctx, `SELECT credential_id FROM certificates
 		WHERE user_id = $1::uuid AND title = $2 AND source = 'course'`, userID, title).Scan(&id)

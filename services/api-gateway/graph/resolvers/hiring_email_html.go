@@ -36,7 +36,7 @@ func hiringInviteHTML(name, company, testTitle, testURL string, duration, totalM
 var hiringInviteTemplate = brandedEmail("hiring", `
     <tr><td style="background:{{.Ink}};padding:26px 32px;">
       <div style="color:#ffffff;font-size:21px;font-weight:700;line-height:1.3;">{{.Company}} — Online Assessment</div>
-      <div style="color:#b9b1a4;font-size:13px;padding-top:5px;">Powered by Knovate</div>
+      <div style="color:#b9b1a4;font-size:13px;padding-top:5px;">Powered by Knovete</div>
     </td></tr>
 
     <tr><td style="padding:30px 32px 8px;color:{{.Ink}};font-size:15px;line-height:1.6;">

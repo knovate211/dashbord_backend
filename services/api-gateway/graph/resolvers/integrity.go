@@ -43,42 +43,14 @@ type IntegrityHandler struct {
 	Pool          *pgxpool.Pool
 	AssessmentSvc assessmentv1.AssessmentServiceClient
 	Log           *zap.Logger
+	// AI writes a reference solution for a coding problem, for the AI-code
+	// signal. Nil turns that signal off; the rest of the report is unaffected.
+	AI func(ctx context.Context, system, prompt string) (text, model string, err error)
 }
 
-// NewIntegrityHandler wires the handler and ensures its tables exist.
+// NewIntegrityHandler wires the handler. Its tables come from the api-gateway migrations.
 func NewIntegrityHandler(ctx context.Context, pool *pgxpool.Pool, svc assessmentv1.AssessmentServiceClient, log *zap.Logger) (*IntegrityHandler, error) {
-	h := &IntegrityHandler{Pool: pool, AssessmentSvc: svc, Log: log}
-	_, err := pool.Exec(ctx, `
-		CREATE TABLE IF NOT EXISTS attempt_sessions (
-			attempt_id  UUID NOT NULL REFERENCES attempts(id) ON DELETE CASCADE,
-			session_id  TEXT NOT NULL,
-			ip          TEXT NOT NULL DEFAULT '',
-			user_agent  TEXT NOT NULL DEFAULT '',
-			screen      TEXT NOT NULL DEFAULT '',
-			first_seen  TIMESTAMPTZ NOT NULL DEFAULT now(),
-			last_seen   TIMESTAMPTZ NOT NULL DEFAULT now(),
-			PRIMARY KEY (attempt_id, session_id)
-		);
-		CREATE INDEX IF NOT EXISTS idx_attempt_sessions_ip ON attempt_sessions (ip);
-
-		CREATE TABLE IF NOT EXISTS code_snapshots (
-			id          BIGSERIAL PRIMARY KEY,
-			attempt_id  UUID NOT NULL REFERENCES attempts(id) ON DELETE CASCADE,
-			question_id UUID NOT NULL,
-			at          TIMESTAMPTZ NOT NULL,
-			language    TEXT NOT NULL DEFAULT '',
-			code        TEXT NOT NULL,
-			-- start | edit | language | run | submit
-			reason      TEXT NOT NULL DEFAULT 'edit',
-			-- Characters inserted since the previous snapshot of this question.
-			chars_added INT NOT NULL DEFAULT 0
-		);
-		CREATE INDEX IF NOT EXISTS idx_code_snapshots_q ON code_snapshots (attempt_id, question_id, at);
-	`)
-	if err != nil {
-		return nil, fmt.Errorf("create integrity tables: %w", err)
-	}
-	return h, nil
+	return &IntegrityHandler{Pool: pool, AssessmentSvc: svc, Log: log}, nil
 }
 
 func (h *IntegrityHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -109,6 +81,10 @@ func (h *IntegrityHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.heartbeat(w, r, userID)
 	case path == "snapshots" && r.Method == http.MethodPost:
 		h.snapshots(w, r, userID)
+	case path == "captures" && r.Method == http.MethodPost:
+		h.storeCapture(w, r, userID)
+	case len(seg) == 2 && seg[0] == "captures" && r.Method == http.MethodGet:
+		h.serveCapture(w, r, role, userID, seg[1])
 	case len(seg) == 2 && seg[0] == "assessments" && r.Method == http.MethodGet:
 		if !h.mayReview(w, r.Context(), role, userID, seg[1]) {
 			return
@@ -341,8 +317,7 @@ func trapToken(attemptID, questionID string) string {
 
 // mayReview allows admins any test, and recruiters their own company's.
 func (h *IntegrityHandler) mayReview(w http.ResponseWriter, ctx context.Context, role, userID, assessmentID string) bool {
-	if role != "admin" && role != "recruiter" {
-		writeErr(w, http.StatusForbidden, "reviewer access required")
+	if !requireRole(w, role, "reviewer access required", "admin", "recruiter") {
 		return false
 	}
 	var allowed bool
@@ -480,6 +455,8 @@ func (h *IntegrityHandler) buildReport(ctx context.Context, assessmentID string)
 			"duplicate_session": "opened the test on a second tab or device", "ip_change": "changed network mid-test",
 			"camera_off": "turned the camera off", "camera_denied": "refused the camera", "multi_face": "had more than one face on camera",
 			"no_face": "left the camera", "voice_detected": "was talking", "disconnect": "went offline",
+			"screen_share_denied": "refused to share the screen", "screen_share_off": "stopped sharing the screen",
+			"screen_share_partial": "shared a window or tab instead of the whole screen",
 		}
 		for evRows.Next() {
 			var id, kind string
@@ -492,9 +469,9 @@ func (h *IntegrityHandler) buildReport(ctx context.Context, assessmentID string)
 				continue
 			}
 			switch kind {
-			case "duplicate_session", "devtools", "multi_monitor":
+			case "duplicate_session", "devtools", "multi_monitor", "screen_share_denied", "screen_share_partial":
 				add(id, "medium", fmt.Sprintf("%s (%d×)", capitalize(label), n), 20)
-			case "tab_blur", "fullscreen_exit", "paste", "screenshot", "camera_off", "multi_face":
+			case "tab_blur", "fullscreen_exit", "paste", "screenshot", "camera_off", "multi_face", "screen_share_off":
 				if n >= 3 {
 					add(id, "medium", fmt.Sprintf("%s %d times", capitalize(label), n), 10)
 				} else {
@@ -812,6 +789,16 @@ func (h *IntegrityHandler) codeSignals(ctx context.Context, rep *integrityReport
 		bRows.Close()
 	}
 
+	// AI-generated code: style tells and similarity to a model's own solution.
+	aiIn := make([]aiAnswer, 0, len(answers))
+	for _, a := range answers {
+		aiIn = append(aiIn, aiAnswer{
+			attempt: a.attempt, question: a.question, problem: a.problem, title: a.title,
+			lang: a.lang, code: a.code, starter: starters[a.problem][a.lang], typedByHand: typedByHand(a),
+		})
+	}
+	h.aiCodeSignals(ctx, aiIn, add)
+
 	// Full marks in a fraction of the time the others needed.
 	spent := map[string][]int64{}
 	for _, a := range answers {
@@ -1017,6 +1004,8 @@ func (h *IntegrityHandler) attemptDetail(w http.ResponseWriter, r *http.Request,
 		"risk":      mine,
 		"sessions":  sessions,
 		"snapshots": snaps,
+		// Webcam photos and screen frames, when the test captured them.
+		"captures": h.listCaptures(ctx, attemptID),
 		// Pairs involving this candidate, for side-by-side review.
 		"similarity": filterPairs(rep.Similarity, attemptID),
 	})

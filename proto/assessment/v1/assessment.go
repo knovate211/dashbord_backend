@@ -158,6 +158,13 @@ type Proctoring struct {
 	TabSwitchLimit    int32 `json:"tab_switch_limit"` // 0 = unlimited
 	BlockCopyPaste    bool  `json:"block_copy_paste"`
 	Webcam            bool  `json:"webcam"`
+	// CaptureWebcam stores a webcam photo every minute and when a breach is
+	// recorded. Off by default: unlike Webcam it keeps images of candidates,
+	// so the candidate is asked for consent first and the images expire.
+	CaptureWebcam bool `json:"capture_webcam"`
+	// RequireScreenShare asks the candidate to share their whole screen and
+	// stores a frame every minute and when they leave the test tab.
+	RequireScreenShare bool `json:"require_screen_share"`
 }
 
 type SectionQuestion struct {

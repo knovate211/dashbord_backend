@@ -70,42 +70,7 @@ func NewHiringHandler(ctx context.Context, pool *pgxpool.Pool, log *zap.Logger, 
 		limiter: newRateLimiter(pkgconfig.EnvInt("HIRING_CLAIM_IP_LIMIT", 0), envMinutes("HIRING_CLAIM_IP_WINDOW_MIN", 10)),
 		mailer:  newScholarshipMailer(log),
 	}
-	if err := h.ensureTable(ctx); err != nil {
-		return nil, err
-	}
 	return h, nil
-}
-
-func (h *HiringHandler) ensureTable(ctx context.Context) error {
-	_, err := h.Pool.Exec(ctx, `
-		CREATE TABLE IF NOT EXISTS hiring_candidates (
-			id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-			assessment_id    UUID NOT NULL REFERENCES assessments(id) ON DELETE CASCADE,
-			company_id       UUID,
-			name             TEXT NOT NULL,
-			email            TEXT NOT NULL,
-			phone            TEXT NOT NULL DEFAULT '',
-			user_id          UUID,
-			invite_id        UUID,
-			-- Only the digest; the raw token exists in the email and nowhere else.
-			claim_token_hash TEXT UNIQUE,
-			claim_expires_at TIMESTAMPTZ,
-			claimed_at       TIMESTAMPTZ,
-			emailed_at       TIMESTAMPTZ,
-			email_error      TEXT NOT NULL DEFAULT '',
-			added_by         UUID,
-			created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
-			updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
-		);
-		-- One row per person per test; adding someone again refreshes their link.
-		CREATE UNIQUE INDEX IF NOT EXISTS uq_hiring_candidate_email
-			ON hiring_candidates (assessment_id, lower(email));
-		CREATE INDEX IF NOT EXISTS idx_hiring_candidates_company ON hiring_candidates (company_id);
-	`)
-	if err != nil {
-		return fmt.Errorf("create hiring_candidates: %w", err)
-	}
-	return nil
 }
 
 // ─── Routing ──────────────────────────────────────────────────────────────────
@@ -138,8 +103,7 @@ func (h *HiringHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
-	if role != "admin" && role != "recruiter" {
-		writeErr(w, http.StatusForbidden, "recruiter access required")
+	if !requireRole(w, role, "recruiter access required", "admin", "recruiter") {
 		return
 	}
 
@@ -640,7 +604,7 @@ func (h *HiringHandler) sendInvite(candidateID, name, email string, t *hiringTes
 	link := h.appBase + "/hiring/start?t=" + raw
 	company := t.CompanyName
 	if company == "" {
-		company = "Knovate"
+		company = "Knovete"
 	}
 	subject := fmt.Sprintf("%s has invited you to take a test: %s", company, t.Title)
 	text := strings.Join([]string{

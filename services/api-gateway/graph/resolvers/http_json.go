@@ -21,3 +21,16 @@ func writeErr(w http.ResponseWriter, code int, msg string) {
 	}
 	writeJSON(w, code, map[string]string{"error": msg})
 }
+
+// requireRole answers 403 with msg and returns false unless role is one of
+// allowed. It is for plain access gates; handlers that behave differently per
+// role still branch on the role themselves.
+func requireRole(w http.ResponseWriter, role, msg string, allowed ...string) bool {
+	for _, a := range allowed {
+		if role == a {
+			return true
+		}
+	}
+	writeErr(w, http.StatusForbidden, msg)
+	return false
+}

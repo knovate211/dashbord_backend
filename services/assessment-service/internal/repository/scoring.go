@@ -113,12 +113,15 @@ func (r *Repo) gradeObjective(ctx context.Context, q querier, attemptID string, 
 		return err
 	}
 
+	// One round trip for every mark rather than one per question.
+	batch := &pgx.Batch{}
 	for _, s := range results {
-		if _, err := q.Exec(ctx, `
+		batch.Queue(`
 			UPDATE attempt_questions SET awarded_marks = $2, grading_status = 'graded' WHERE id = $1
-		`, s.id, s.marks); err != nil {
-			return fmt.Errorf("save mcq mark: %w", err)
-		}
+		`, s.id, s.marks)
+	}
+	if err := execBatch(ctx, q, batch); err != nil {
+		return fmt.Errorf("save mcq mark: %w", err)
 	}
 	return nil
 }

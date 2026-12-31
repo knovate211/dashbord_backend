@@ -54,20 +54,6 @@ type UserFilesHandler struct {
 }
 
 func NewUserFilesHandler(ctx context.Context, pool *pgxpool.Pool, log *zap.Logger) (*UserFilesHandler, error) {
-	_, err := pool.Exec(ctx, `
-		CREATE TABLE IF NOT EXISTS user_files (
-			user_id      TEXT        NOT NULL,
-			kind         TEXT        NOT NULL CHECK (kind IN ('avatar', 'resume')),
-			filename     TEXT        NOT NULL DEFAULT '',
-			content_type TEXT        NOT NULL,
-			size_bytes   INTEGER     NOT NULL,
-			data         BYTEA       NOT NULL,
-			updated_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
-			PRIMARY KEY (user_id, kind)
-		)`)
-	if err != nil {
-		return nil, err
-	}
 	return &UserFilesHandler{Pool: pool, Log: log}, nil
 }
 
@@ -102,8 +88,7 @@ func (h *UserFilesHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		}
 	case len(parts) == 3 && parts[0] == "user" && validKind(parts[2]) && r.Method == http.MethodGet:
-		if middleware.RoleFromContext(r.Context()) != "admin" {
-			writeErr(w, http.StatusForbidden, "admins only")
+		if !requireRole(w, middleware.RoleFromContext(r.Context()), "admins only", "admin") {
 			return
 		}
 		if !uuidPattern.MatchString(parts[1]) {

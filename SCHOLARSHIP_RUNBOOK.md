@@ -43,8 +43,8 @@ Nothing to configure. To check it is on:
 
 ```bash
 docker compose logs api-gateway | grep "email enabled"
-#  enquiry email enabled       to=["admissions@knovate.local"]
-#  scholarship email enabled   staff=["admissions@knovate.local"]
+#  enquiry email enabled       to=["admissions@knovete.local"]
+#  scholarship email enabled   staff=["admissions@knovete.local"]
 #  password reset email enabled
 ```
 

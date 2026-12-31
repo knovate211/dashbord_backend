@@ -26,7 +26,7 @@ API=${API:-http://localhost:8080}
 ADMIN_EMAIL=${ADMIN_EMAIL:-admin@skillofied.com}
 ADMIN_PASS=${ADMIN_PASS:-skillofied123}
 
-TITLE=${TITLE:-"Knovate Scholarship Test"}
+TITLE=${TITLE:-"Knovete Scholarship Test"}
 COURSE_ID=${COURSE_ID:-5}
 COURSE_NAME=${COURSE_NAME:-"Full Stack Development"}
 

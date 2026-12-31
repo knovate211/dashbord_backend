@@ -22,7 +22,7 @@ func referralLinkHTML(name, link, code string, p referralProgram) string {
 	esc := template.HTMLEscapeString
 	return plainEmail(fmt.Sprintf(`
     <tr><td style="padding:32px 32px 8px;">
-      <p style="margin:0 0 4px;font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:#b5701f;font-weight:700;">Knovate referrals</p>
+      <p style="margin:0 0 4px;font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:#b5701f;font-weight:700;">Knovete referrals</p>
       <h1 style="margin:0;font-size:24px;line-height:1.25;color:#2b2620;">Your referral link is ready</h1>
     </td></tr>
     <tr><td style="padding:12px 32px 0;font-size:15px;line-height:1.6;color:#4a443c;">
@@ -51,7 +51,7 @@ func referralEarnedHTML(name, friendFirstName, itemName string, rewardRupees int
 	esc := template.HTMLEscapeString
 	return plainEmail(fmt.Sprintf(`
     <tr><td style="padding:32px 32px 8px;">
-      <p style="margin:0 0 4px;font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:#b5701f;font-weight:700;">Knovate referrals</p>
+      <p style="margin:0 0 4px;font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:#b5701f;font-weight:700;">Knovete referrals</p>
       <h1 style="margin:0;font-size:24px;line-height:1.25;color:#2b2620;">You earned ₹%d</h1>
     </td></tr>
     <tr><td style="padding:12px 32px 32px;font-size:15px;line-height:1.6;color:#4a443c;">

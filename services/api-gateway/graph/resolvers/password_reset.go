@@ -101,31 +101,7 @@ func NewPasswordResetHandler(ctx context.Context, pool *pgxpool.Pool, log *zap.L
 		log.Info("password reset is disabled (no SMTP and direct reset not allowed)")
 	}
 
-	if err := h.ensureTable(ctx); err != nil {
-		return nil, err
-	}
 	return h, nil
-}
-
-func (h *PasswordResetHandler) ensureTable(ctx context.Context) error {
-	_, err := h.Pool.Exec(ctx, `
-		CREATE TABLE IF NOT EXISTS password_resets (
-			id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-			user_id    UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-			email      TEXT NOT NULL,
-			-- bcrypt hash of the six-digit code, never the code itself.
-			code_hash  TEXT NOT NULL,
-			expires_at TIMESTAMPTZ NOT NULL,
-			used_at    TIMESTAMPTZ,
-			attempts   INT NOT NULL DEFAULT 0,
-			created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-		);
-		CREATE INDEX IF NOT EXISTS idx_password_resets_email ON password_resets(email, created_at DESC);
-	`)
-	if err != nil {
-		return fmt.Errorf("create password_resets table: %w", err)
-	}
-	return nil
 }
 
 // ServeHTTP routes /api/password-reset/{request,confirm}. This route is public.

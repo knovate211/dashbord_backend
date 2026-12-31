@@ -98,6 +98,17 @@ func NewAIMentorHandler(log *zap.Logger) *AIMentorHandler {
 
 func (h *AIMentorHandler) Enabled() bool { return h.apiKey != "" }
 
+// Complete is a one-shot request outside the chat: the integrity report uses it
+// to have the model write its own solution to a coding problem. It shares the
+// retry and fallback of the chat, not its rate limits or system prompt.
+func (h *AIMentorHandler) Complete(ctx context.Context, system, prompt string) (string, string, error) {
+	if !h.Enabled() {
+		return "", "", errors.New("GEMINI_API_KEY is not set")
+	}
+	text, err := h.generate(ctx, system, []geminiContent{{Role: "user", Parts: []geminiPart{{Text: prompt}}}})
+	return text, h.model, err
+}
+
 func (h *AIMentorHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	if r.Method == http.MethodOptions {

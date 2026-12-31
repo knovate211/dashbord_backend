@@ -102,9 +102,6 @@ func NewEnrollHandler(ctx context.Context, pool *pgxpool.Pool, log *zap.Logger, 
 		limiter:      newRateLimiter(pkgconfig.EnvInt("ENROLL_IP_LIMIT", 0), envMinutes("ENROLL_IP_WINDOW_MIN", 10)),
 		emailLimiter: newRateLimiter(pkgconfig.EnvInt("ENROLL_EMAIL_LIMIT", 10), time.Hour),
 	}
-	if err := h.ensureTable(ctx); err != nil {
-		return nil, err
-	}
 	switch {
 	case !h.enabled():
 		log.Info("online enrolment disabled (CASHFREE_APP_ID / CASHFREE_SECRET_KEY unset)")
@@ -120,55 +117,6 @@ func NewEnrollHandler(ctx context.Context, pool *pgxpool.Pool, log *zap.Logger, 
 }
 
 func (h *EnrollHandler) enabled() bool { return h.pay.enabled() }
-
-func (h *EnrollHandler) ensureTable(ctx context.Context) error {
-	_, err := h.Pool.Exec(ctx, `
-		CREATE TABLE IF NOT EXISTS enrollment_orders (
-			id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-			course_id           TEXT        NOT NULL,
-			course_name         TEXT        NOT NULL,
-			plan                TEXT        NOT NULL CHECK (plan IN ('self', 'mentor')),
-			amount_paise        BIGINT      NOT NULL,
-			name                TEXT        NOT NULL,
-			email               TEXT        NOT NULL,
-			phone               TEXT        NOT NULL DEFAULT '',
-			razorpay_order_id   TEXT        UNIQUE,
-			razorpay_payment_id TEXT,
-			-- created → paid (signature verified) → enrolled (account + access
-			-- granted). failed is set when fulfilment errored after payment,
-			-- so staff can see a paid order that still needs attention.
-			status              TEXT        NOT NULL DEFAULT 'created'
-			                    CHECK (status IN ('created', 'paid', 'enrolled', 'failed')),
-			user_id             UUID,
-			new_account         BOOLEAN     NOT NULL DEFAULT false,
-			error               TEXT        NOT NULL DEFAULT '',
-			created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
-			paid_at             TIMESTAMPTZ,
-			updated_at          TIMESTAMPTZ NOT NULL DEFAULT now()
-		);
-		-- Who sent this buyer, and what it cost us. Stored on the order so
-		-- attribution survives a refund, a dispute, or a support call months
-		-- later — the referral row can be read back from here, not the reverse.
-		ALTER TABLE enrollment_orders ADD COLUMN IF NOT EXISTS referral_code TEXT NOT NULL DEFAULT '';
-		ALTER TABLE enrollment_orders ADD COLUMN IF NOT EXISTS referral_discount_paise BIGINT NOT NULL DEFAULT 0;
-		ALTER TABLE enrollment_orders ADD COLUMN IF NOT EXISTS referral_flags TEXT NOT NULL DEFAULT '';
-		-- Gateway-neutral payment references. Orders from before the move to
-		-- Cashfree keep their Razorpay ids in the razorpay_* columns, which are
-		-- left in place (and copied here) so nothing is lost and older code can
-		-- still read them.
-		ALTER TABLE enrollment_orders ADD COLUMN IF NOT EXISTS payment_gateway TEXT NOT NULL DEFAULT 'razorpay';
-		ALTER TABLE enrollment_orders ADD COLUMN IF NOT EXISTS gateway_order_id TEXT;
-		ALTER TABLE enrollment_orders ADD COLUMN IF NOT EXISTS gateway_payment_id TEXT;
-		UPDATE enrollment_orders
-		   SET gateway_order_id = razorpay_order_id, gateway_payment_id = razorpay_payment_id
-		 WHERE gateway_order_id IS NULL AND razorpay_order_id IS NOT NULL;
-		CREATE UNIQUE INDEX IF NOT EXISTS idx_enroll_orders_gateway_order ON enrollment_orders(gateway_order_id);
-		CREATE INDEX IF NOT EXISTS idx_enroll_orders_created ON enrollment_orders(created_at DESC);
-		CREATE INDEX IF NOT EXISTS idx_enroll_orders_status  ON enrollment_orders(status);
-		CREATE INDEX IF NOT EXISTS idx_enroll_orders_email   ON enrollment_orders(lower(email));
-	`)
-	return err
-}
 
 func (h *EnrollHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")

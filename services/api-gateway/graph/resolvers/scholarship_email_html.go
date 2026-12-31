@@ -49,7 +49,7 @@ type applicantMail struct {
 var applicantTemplate = brandedEmail("applicant", `
     <tr><td style="background:{{.Ink}};padding:26px 32px;">
       <div style="color:#ffffff;font-size:21px;font-weight:700;line-height:1.3;">{{.CourseName}} Scholarship Test</div>
-      <div style="color:#b9b1a4;font-size:13px;padding-top:5px;">Powered by Knovate</div>
+      <div style="color:#b9b1a4;font-size:13px;padding-top:5px;">Powered by Knovete</div>
     </td></tr>
 
     <tr><td style="padding:32px;color:{{.Ink}};font-size:15px;line-height:1.65;">
@@ -108,7 +108,7 @@ var applicantTemplate = brandedEmail("applicant", `
     </td></tr>
 
     <tr><td style="background:{{.Cream}};padding:16px 32px;font-size:12px;color:{{.Muted}};border-top:1px solid {{.Border}};">
-      Good luck.<br>— Team Knovate
+      Good luck.<br>— Team Knovete
     </td></tr>
 
 `)
@@ -130,7 +130,7 @@ func applicantHTML(name, courseName, testTitle, testURL string, duration, totalM
 }
 
 var awardTemplate = brandedEmail("award", `    <tr><td style="background:{{.Ink}};padding:26px 32px;">
-      <div style="color:#ffffff;font-size:21px;font-weight:700;">Knovate Scholarship</div>
+      <div style="color:#ffffff;font-size:21px;font-weight:700;">Knovete Scholarship</div>
       <div style="color:#b9b1a4;font-size:13px;padding-top:5px;">{{.CourseName}}</div>
     </td></tr>
     <tr><td style="padding:32px;color:{{.Ink}};font-size:15px;line-height:1.65;">
@@ -150,7 +150,7 @@ var awardTemplate = brandedEmail("award", `    <tr><td style="background:{{.Ink}
       </p>
       <p style="margin:0;">Congratulations, and welcome.</p>
     </td></tr>
-    <tr><td style="background:{{.Cream}};padding:16px 32px;font-size:12px;color:{{.Muted}};border-top:1px solid {{.Border}};">— Team Knovate</td></tr>
+    <tr><td style="background:{{.Cream}};padding:16px 32px;font-size:12px;color:{{.Muted}};border-top:1px solid {{.Border}};">— Team Knovete</td></tr>
 `)
 
 func awardHTML(name, courseName string, awardPercent int) string {

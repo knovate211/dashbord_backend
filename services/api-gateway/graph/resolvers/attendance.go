@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"sort"
 	"strings"
@@ -54,48 +53,7 @@ func mustLoadLocation(name string) *time.Location {
 // NewAttendanceHandler wires the handler and ensures its tables exist.
 func NewAttendanceHandler(ctx context.Context, pool *pgxpool.Pool, log *zap.Logger) (*AttendanceHandler, error) {
 	h := &AttendanceHandler{Pool: pool, Log: log, now: time.Now}
-	if err := h.ensureTables(ctx); err != nil {
-		return nil, err
-	}
 	return h, nil
-}
-
-func (h *AttendanceHandler) ensureTables(ctx context.Context) error {
-	_, err := h.Pool.Exec(ctx, `
-		CREATE TABLE IF NOT EXISTS class_schedules (
-			id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-			course_id    TEXT NOT NULL,
-			title        TEXT NOT NULL,
-			instructor   TEXT NOT NULL DEFAULT '',
-			meeting_url  TEXT NOT NULL DEFAULT '',
-			-- 0 = Sunday … 6 = Saturday, matching Go's time.Weekday.
-			days_of_week SMALLINT[] NOT NULL,
-			start_time   TIME NOT NULL,
-			end_time     TIME NOT NULL,
-			start_date   DATE NOT NULL,
-			end_date     DATE NOT NULL,
-			is_active    BOOLEAN NOT NULL DEFAULT true,
-			created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
-			updated_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
-			CHECK (end_time > start_time),
-			CHECK (end_date >= start_date)
-		);
-		CREATE INDEX IF NOT EXISTS idx_class_schedules_course ON class_schedules(course_id);
-
-		CREATE TABLE IF NOT EXISTS class_attendance (
-			id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-			schedule_id UUID NOT NULL REFERENCES class_schedules(id) ON DELETE CASCADE,
-			user_id     UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-			class_date  DATE NOT NULL,
-			marked_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
-			UNIQUE (schedule_id, user_id, class_date)
-		);
-		CREATE INDEX IF NOT EXISTS idx_class_attendance_user ON class_attendance(user_id, class_date);
-	`)
-	if err != nil {
-		return fmt.Errorf("create attendance tables: %w", err)
-	}
-	return nil
 }
 
 // ─── Schedule model ───────────────────────────────────────────────────────────

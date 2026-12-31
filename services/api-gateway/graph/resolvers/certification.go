@@ -88,9 +88,6 @@ func NewCertificationHandler(ctx context.Context, pool *pgxpool.Pool, log *zap.L
 		ipLimiter:    newRateLimiter(pkgconfig.EnvInt("CERTIFICATION_IP_LIMIT", 0), envMinutes("CERTIFICATION_IP_WINDOW_MIN", 10)),
 		emailLimiter: newRateLimiter(pkgconfig.EnvInt("CERTIFICATION_EMAIL_LIMIT", 10), time.Hour),
 	}
-	if err := h.ensureTables(ctx); err != nil {
-		return nil, err
-	}
 	if !h.paymentsEnabled() {
 		log.Warn("certification exams cannot be sold (CASHFREE_APP_ID / CASHFREE_SECRET_KEY unset)")
 	}
@@ -101,111 +98,6 @@ func NewCertificationHandler(ctx context.Context, pool *pgxpool.Pool, log *zap.L
 }
 
 func (h *CertificationHandler) paymentsEnabled() bool { return h.pay.enabled() }
-
-func (h *CertificationHandler) ensureTables(ctx context.Context) error {
-	_, err := h.Pool.Exec(ctx, `
-		CREATE TABLE IF NOT EXISTS certification_exams (
-			id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-			-- The URL segment on the marketing site.
-			slug            TEXT        NOT NULL UNIQUE,
-			title           TEXT        NOT NULL,
-			-- Optional: the course this exam certifies, matching user_courses.course_id.
-			course_id       TEXT        NOT NULL DEFAULT '',
-			-- FK-by-convention into assessments, matching how scholarship_programs
-			-- references its paper.
-			assessment_id   UUID        NOT NULL,
-			price_paise     BIGINT      NOT NULL CHECK (price_paise >= 0),
-			pass_percent    NUMERIC(5,2) NOT NULL DEFAULT 60 CHECK (pass_percent >= 0 AND pass_percent <= 100),
-			-- How long the emailed exam link stays valid after payment.
-			link_valid_days INT         NOT NULL DEFAULT 30 CHECK (link_valid_days BETWEEN 1 AND 365),
-			-- Days a candidate must wait after failing before paying to resit.
-			resit_wait_days INT         NOT NULL DEFAULT 7 CHECK (resit_wait_days >= 0),
-			summary         TEXT        NOT NULL DEFAULT '',
-			is_active       BOOLEAN     NOT NULL DEFAULT true,
-			opens_at        TIMESTAMPTZ,
-			closes_at       TIMESTAMPTZ,
-			created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
-			updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
-		);
-
-		CREATE TABLE IF NOT EXISTS certification_registrations (
-			id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-			exam_id             UUID NOT NULL REFERENCES certification_exams(id) ON DELETE RESTRICT,
-			name                TEXT NOT NULL,
-			email               TEXT NOT NULL,
-			phone               TEXT NOT NULL DEFAULT '',
-			user_id             UUID,
-			invite_id           UUID,
-			razorpay_order_id   TEXT UNIQUE,
-			razorpay_payment_id TEXT,
-			amount_paise        BIGINT NOT NULL,
-			-- created → paid (signature verified, invite written, link mailed)
-			-- → started → submitted → passed | failed. expired is set by the
-			-- sweeper when a link lapses unused; refunded by staff.
-			status              TEXT NOT NULL DEFAULT 'created'
-			                    CHECK (status IN ('created', 'paid', 'started', 'submitted',
-			                                      'passed', 'failed', 'expired', 'refunded')),
-			-- Only the digest is stored; the raw token lives in the candidate's email.
-			claim_token_hash    TEXT UNIQUE,
-			claim_expires_at    TIMESTAMPTZ,
-			claimed_at          TIMESTAMPTZ,
-			certificate_id      UUID,
-			emailed_at          TIMESTAMPTZ,
-			error               TEXT NOT NULL DEFAULT '',
-			notes               TEXT NOT NULL DEFAULT '',
-			created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
-			paid_at             TIMESTAMPTZ,
-			updated_at          TIMESTAMPTZ NOT NULL DEFAULT now()
-		);
-		CREATE INDEX IF NOT EXISTS idx_cert_reg_created ON certification_registrations(created_at DESC);
-		CREATE INDEX IF NOT EXISTS idx_cert_reg_status  ON certification_registrations(status);
-		CREATE INDEX IF NOT EXISTS idx_cert_reg_email   ON certification_registrations(lower(email));
-		CREATE INDEX IF NOT EXISTS idx_cert_reg_exam    ON certification_registrations(exam_id);
-		-- Who sent this candidate, kept on the registration for the same reason
-		-- the enrolment keeps it: attribution has to outlive the checkout.
-		ALTER TABLE certification_registrations ADD COLUMN IF NOT EXISTS referral_code TEXT NOT NULL DEFAULT '';
-		ALTER TABLE certification_registrations ADD COLUMN IF NOT EXISTS referral_discount_paise BIGINT NOT NULL DEFAULT 0;
-		ALTER TABLE certification_registrations ADD COLUMN IF NOT EXISTS referral_flags TEXT NOT NULL DEFAULT '';
-		-- Gateway-neutral payment references; see enrollment_orders for why the
-		-- razorpay_* columns stay.
-		ALTER TABLE certification_registrations ADD COLUMN IF NOT EXISTS payment_gateway TEXT NOT NULL DEFAULT 'razorpay';
-		ALTER TABLE certification_registrations ADD COLUMN IF NOT EXISTS gateway_order_id TEXT;
-		ALTER TABLE certification_registrations ADD COLUMN IF NOT EXISTS gateway_payment_id TEXT;
-		UPDATE certification_registrations
-		   SET gateway_order_id = razorpay_order_id, gateway_payment_id = razorpay_payment_id
-		 WHERE gateway_order_id IS NULL AND razorpay_order_id IS NOT NULL;
-		CREATE UNIQUE INDEX IF NOT EXISTS idx_cert_reg_gateway_order ON certification_registrations(gateway_order_id);
-
-		CREATE TABLE IF NOT EXISTS certificates (
-			id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-			-- Printed on the certificate and used by the public verification page.
-			credential_id  TEXT        NOT NULL UNIQUE,
-			user_id        UUID        NOT NULL,
-			-- Frozen at issue time: a later name change must not silently rewrite
-			-- a credential somebody has already shown an employer.
-			holder_name    TEXT        NOT NULL,
-			title          TEXT        NOT NULL,
-			-- exam = earned by passing a certification exam.
-			-- course = issued on course completion (reserved for the app's
-			-- Certificate tab, which has no real issuance yet).
-			source         TEXT        NOT NULL DEFAULT 'exam' CHECK (source IN ('exam', 'course')),
-			exam_id        UUID,
-			registration_id UUID,
-			attempt_id     UUID,
-			score_percent  NUMERIC(5,2),
-			issued_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
-			revoked_at     TIMESTAMPTZ,
-			revoke_reason  TEXT        NOT NULL DEFAULT ''
-		);
-		CREATE INDEX IF NOT EXISTS idx_certificates_user ON certificates(user_id);
-		CREATE UNIQUE INDEX IF NOT EXISTS idx_certificates_registration
-			ON certificates(registration_id) WHERE registration_id IS NOT NULL;
-	`)
-	if err != nil {
-		return fmt.Errorf("create certification tables: %w", err)
-	}
-	return nil
-}
 
 // ─── Routing ──────────────────────────────────────────────────────────────────
 
@@ -836,7 +728,7 @@ func (h *CertificationHandler) handleClaim(w http.ResponseWriter, r *http.Reques
 		h.Log.Warn("certification claim refused for existing account",
 			zap.String("email", email), zap.String("role", role))
 		writeErr(w, http.StatusConflict,
-			"you already have a Knovate account — sign in with your password and the exam will be waiting in your tests (use \"Forgot password\" if you need to set one)")
+			"you already have a Knovete account — sign in with your password and the exam will be waiting in your tests (use \"Forgot password\" if you need to set one)")
 		return
 	}
 
@@ -1261,7 +1153,7 @@ You can sit it any time before %s. Before you begin:
 
 Pass and your certificate is issued immediately, with a link an employer can verify.
 
-Knovate`, name, examTitle, examURL, when)
+Knovete`, name, examTitle, examURL, when)
 
 	html := certificationLinkHTML(name, examTitle, examURL, when)
 	if err := h.Mailer.deliver([]string{email}, "", subject, text, html, email); err != nil {
