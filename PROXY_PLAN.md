@@ -379,8 +379,8 @@ differences:
    `TCP_DENIED`. A denied CONNECT from the gateway means either a new
    integration someone forgot to allowlist, or something that shouldn't be
    happening.
-6. **Kubernetes, if you move there.** The files in `deployments/k8s/` currently
-   expose the gateway as a `LoadBalancer` on plain port 80. Equivalent setup:
+6. **Kubernetes, if you move there.** The old k8s manifests (removed; see git history)
+   exposed the gateway as a `LoadBalancer` on plain port 80. Equivalent setup:
    - ingress-nginx or Traefik, plus cert-manager, instead of Caddy
    - change the gateway Service to `ClusterIP`
    - run Squid as a Deployment and Service

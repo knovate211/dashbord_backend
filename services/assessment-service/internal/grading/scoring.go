@@ -128,6 +128,11 @@ func IntegrityPenalty(kind string) float64 {
 	// than the picture merely looking wrong.
 	case "camera_denied", "camera_off":
 		return 20
+	// The same reasoning for the screen: refusing to share, stopping mid-test,
+	// or sharing one window instead of the whole screen are all deliberate.
+	// Only reachable on tests that require screen sharing.
+	case "screen_share_denied", "screen_share_off", "screen_share_partial":
+		return 20
 	// A dark frame is usually a covered lens, but sometimes a dim room; a voice
 	// is often the candidate reading aloud. Both are worth a reviewer's eye
 	// rather than a heavy automatic penalty.

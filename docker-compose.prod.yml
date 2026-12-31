@@ -20,10 +20,12 @@ services:
       - sh
       - -c
       - |
+        /migrate -path=/migrations/user-service -database "$${POSTGRES_DSN}&x-migrations-table=schema_migrations_user" up && \
         /migrate -path=/migrations/problem-service -database "$${POSTGRES_DSN}&x-migrations-table=schema_migrations_problem" up && \
         /migrate -path=/migrations/submission-service -database "$${POSTGRES_DSN}&x-migrations-table=schema_migrations_submission" up && \
         /migrate -path=/migrations/progress-service -database "$${POSTGRES_DSN}&x-migrations-table=schema_migrations_progress" up && \
-        /migrate -path=/migrations/assessment-service -database "$${POSTGRES_DSN}&x-migrations-table=schema_migrations_assessment" up
+        /migrate -path=/migrations/assessment-service -database "$${POSTGRES_DSN}&x-migrations-table=schema_migrations_assessment" up && \
+        /migrate -path=/migrations/api-gateway -database "$${POSTGRES_DSN}&x-migrations-table=schema_migrations_gateway" up
 
   redis:
     restart: always
@@ -131,6 +133,7 @@ services:
       # Where a candidate is sent to sit a test. Wrong value = dead links in
       # every scholarship, hiring and certification email.
       APP_BASE_URL: ${APP_BASE_URL}
+      ADMIN_BASE_URL: ${ADMIN_BASE_URL}
       SITE_BASE_URL: ${SITE_BASE_URL}
       SMTP_HOST: ${SMTP_HOST}
       SMTP_PORT: ${SMTP_PORT}
@@ -145,6 +148,8 @@ services:
       DEV_MODE: "false"
       LOG_LEVEL: warn
       JSEARCH_API_KEY: ${JSEARCH_API_KEY}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-}
       # Production keys need CASHFREE_ENV=production; sandbox keys fail there.
       CASHFREE_APP_ID: ${CASHFREE_APP_ID:-}
       CASHFREE_SECRET_KEY: ${CASHFREE_SECRET_KEY:-}

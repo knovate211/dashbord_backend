@@ -79,13 +79,26 @@ func fromJSON(raw []byte, out any) {
 	_ = json.Unmarshal(raw, out) // a malformed blob degrades to the zero value
 }
 
-// clampPage normalizes user-supplied pagination.
+const (
+	maxPageSize = 200
+	maxPage     = 1_000_000 // keeps the offset inside an int32
+)
+
+// clampPage normalizes user-supplied pagination. Asking for more than the cap
+// gives the cap, not the default: a client that asks for 500 and gets 50 would
+// believe it had seen everything.
 func clampPage(page, pageSize int32) (int32, int32, int32) {
 	if page < 1 {
 		page = 1
 	}
-	if pageSize < 1 || pageSize > 200 {
+	if page > maxPage {
+		page = maxPage
+	}
+	if pageSize < 1 {
 		pageSize = 50
+	}
+	if pageSize > maxPageSize {
+		pageSize = maxPageSize
 	}
 	return page, pageSize, (page - 1) * pageSize
 }

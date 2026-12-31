@@ -13,3 +13,7 @@ reference-solutions.json
 # Python bytecode from scripts/
 __pycache__/
 *.pyc
+*.dump
+
+# Local service logs (start-dev scripts write here)
+logs/

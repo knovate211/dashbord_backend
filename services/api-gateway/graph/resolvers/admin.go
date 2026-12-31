@@ -10,12 +10,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.uber.org/zap"
 
 	"github.com/knovate211/api-gateway/middleware"
-	pkgauth "github.com/knovate211/pkg/auth"
+	"github.com/knovate211/pkg/ids"
 	executionv1 "github.com/knovate211/proto/execution/v1"
+	problemv1 "github.com/knovate211/proto/problem/v1"
 )
 
 // AdminHandler handles /api/admin/* REST endpoints.
@@ -23,6 +25,9 @@ import (
 type AdminHandler struct {
 	Pool *pgxpool.Pool
 	Log  *zap.Logger
+	// Problems is told when a problem is saved or deleted here, so it can drop
+	// its cached copies; nil skips that (the cache then expires on its own).
+	Problems problemv1.ProblemServiceClient
 	// Inquiries serves the enquiry list; nil disables those routes.
 	Inquiries *InquiryHandler
 	// Scholarships serves the scholarship application and programme screens;
@@ -64,7 +69,7 @@ func (h *AdminHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			h.serveRecruiterLookup(w, r, path)
 			return
 		}
-		h.jsonErr(w, http.StatusForbidden, "admin access required")
+		writeErr(w, http.StatusForbidden, "admin access required")
 		return
 	}
 
@@ -311,11 +316,11 @@ func (h *AdminHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if len(parts) == 2 {
 			h.handleRevokeCourse(w, r, parts[0], parts[1])
 		} else {
-			h.jsonErr(w, http.StatusNotFound, "not found")
+			writeErr(w, http.StatusNotFound, "not found")
 		}
 
 	default:
-		h.jsonErr(w, http.StatusNotFound, "not found")
+		writeErr(w, http.StatusNotFound, "not found")
 	}
 }
 
@@ -337,10 +342,14 @@ type importRowResult struct {
 	Success bool   `json:"success"`
 	Message string `json:"message"`
 	// Emailed reports whether a welcome email was actually dispatched — false
-	// when welcome was not requested, the row was an update, or SMTP is off.
+	// when welcome was not requested, no password was set, or SMTP is off.
 	Emailed bool `json:"emailed"`
-	// IsNewUser distinguishes a created account from an updated one.
+	// IsNewUser distinguishes a created account from an existing one.
 	IsNewUser bool `json:"is_new_user"`
+	// PasswordApplied is true only when the row's password now opens the
+	// account, i.e. it was created or activated. The credentials sheet must
+	// leave every other row out.
+	PasswordApplied bool `json:"password_applied"`
 }
 
 type adminUserRow struct {
@@ -369,7 +378,7 @@ func (h *AdminHandler) handleBulkImport(w http.ResponseWriter, r *http.Request) 
 		SendWelcome bool `json:"send_welcome"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		h.jsonErr(w, http.StatusBadRequest, "invalid request body")
+		writeErr(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 
@@ -386,7 +395,7 @@ func (h *AdminHandler) handleBulkImport(w http.ResponseWriter, r *http.Request) 
 		"total": len(results), "success": successCount, "send_welcome": req.SendWelcome,
 	})
 
-	h.json(w, http.StatusOK, map[string]interface{}{
+	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"total":   len(results),
 		"success": successCount,
 		"failed":  len(results) - successCount,
@@ -408,11 +417,11 @@ func (h *AdminHandler) handleListUsers(w http.ResponseWriter, r *http.Request) {
 	users, total, err := h.listUsers(r.Context(), page, pageSize, userFiltersFromQuery(r))
 	if err != nil {
 		h.Log.Error("list admin users failed", zap.Error(err))
-		h.jsonErr(w, http.StatusInternalServerError, "failed to list users")
+		writeErr(w, http.StatusInternalServerError, "failed to list users")
 		return
 	}
 
-	h.json(w, http.StatusOK, map[string]interface{}{
+	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"users":    users,
 		"total":    total,
 		"page":     page,
@@ -421,6 +430,10 @@ func (h *AdminHandler) handleListUsers(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *AdminHandler) handleUpdateUser(w http.ResponseWriter, r *http.Request, userID string) {
+	if !ids.IsUUID(userID) {
+		writeErr(w, http.StatusNotFound, "user not found")
+		return
+	}
 	// All fields optional; only the ones provided are changed. Pointers let us
 	// tell "omitted" apart from "set to empty".
 	var req struct {
@@ -430,7 +443,7 @@ func (h *AdminHandler) handleUpdateUser(w http.ResponseWriter, r *http.Request, 
 		Role  *string `json:"role"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		h.jsonErr(w, http.StatusBadRequest, "invalid request body")
+		writeErr(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 
@@ -438,7 +451,14 @@ func (h *AdminHandler) handleUpdateUser(w http.ResponseWriter, r *http.Request, 
 		// `recruiter` grants access to the partner hiring portal; a recruiter still
 		// needs a company_members row before they can see any drive.
 		if *req.Role != "student" && *req.Role != "admin" && *req.Role != "recruiter" {
-			h.jsonErr(w, http.StatusBadRequest, "role must be 'student', 'recruiter' or 'admin'")
+			writeErr(w, http.StatusBadRequest, "role must be 'student', 'recruiter' or 'admin'")
+			return
+		}
+	}
+
+	for _, v := range []*string{req.Name, req.Email, req.Phone} {
+		if v != nil && hasNull(*v) {
+			writeErr(w, http.StatusBadRequest, "name, email or phone contains a character that cannot be saved")
 			return
 		}
 	}
@@ -462,14 +482,15 @@ func (h *AdminHandler) handleUpdateUser(w http.ResponseWriter, r *http.Request, 
 
 	if len(sets) > 0 {
 		q := fmt.Sprintf(`UPDATE users SET %s, updated_at = now() WHERE id = $1::uuid`, strings.Join(sets, ", "))
-		tag, err := h.Pool.Exec(r.Context(), q, args...)
+		demoted := req.Role != nil && *req.Role == "student"
+		tag, err := h.execUser(r.Context(), userID, demoted, q, args...)
 		if err != nil {
 			h.Log.Error("update user failed", zap.String("userID", userID), zap.Error(err))
-			h.jsonErr(w, http.StatusInternalServerError, err.Error())
+			writeErr(w, http.StatusInternalServerError, err.Error())
 			return
 		}
 		if tag.RowsAffected() == 0 {
-			h.jsonErr(w, http.StatusNotFound, "user not found")
+			writeErr(w, http.StatusNotFound, "user not found")
 			return
 		}
 	}
@@ -483,7 +504,7 @@ func (h *AdminHandler) handleUpdateUser(w http.ResponseWriter, r *http.Request, 
 		`, userID, *req.Phone)
 		if err != nil {
 			h.Log.Error("update user phone failed", zap.String("userID", userID), zap.Error(err))
-			h.jsonErr(w, http.StatusInternalServerError, err.Error())
+			writeErr(w, http.StatusInternalServerError, err.Error())
 			return
 		}
 	}
@@ -502,7 +523,7 @@ func (h *AdminHandler) handleUpdateUser(w http.ResponseWriter, r *http.Request, 
 	}
 	h.audit(r.Context(), action, userID, h.emailOf(r.Context(), userID), detail)
 
-	h.json(w, http.StatusOK, map[string]bool{"success": true})
+	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
 }
 
 // handleListCourses returns the course catalog used by the admin UI. This is the
@@ -513,7 +534,7 @@ func (h *AdminHandler) handleListCourses(w http.ResponseWriter, r *http.Request)
 		ID   string `json:"id"`
 		Name string `json:"name"`
 	}
-	h.json(w, http.StatusOK, map[string]interface{}{"courses": []course{
+	writeJSON(w, http.StatusOK, map[string]interface{}{"courses": []course{
 		{ID: "1", Name: "Java Development"},
 		{ID: "2", Name: "Front-End Technologies"},
 		{ID: "3", Name: "Mastering SQL"},
@@ -527,23 +548,27 @@ func (h *AdminHandler) handleListCourses(w http.ResponseWriter, r *http.Request)
 }
 
 func (h *AdminHandler) handleDeleteUser(w http.ResponseWriter, r *http.Request, userID string) {
+	if !ids.IsUUID(userID) {
+		writeErr(w, http.StatusNotFound, "user not found")
+		return
+	}
 	if userID == middleware.UserIDFromContext(r.Context()) {
-		h.jsonErr(w, http.StatusBadRequest, "you cannot delete your own account")
+		writeErr(w, http.StatusBadRequest, "you cannot delete your own account")
 		return
 	}
 	email := h.emailOf(r.Context(), userID)
-	tag, err := h.Pool.Exec(r.Context(), `DELETE FROM users WHERE id = $1::uuid`, userID)
+	tag, err := h.execUser(r.Context(), userID, true, `DELETE FROM users WHERE id = $1::uuid`, userID)
 	if err != nil {
 		h.Log.Error("delete user failed", zap.String("userID", userID), zap.Error(err))
-		h.jsonErr(w, http.StatusInternalServerError, err.Error())
+		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	if tag.RowsAffected() == 0 {
-		h.jsonErr(w, http.StatusNotFound, "user not found")
+		writeErr(w, http.StatusNotFound, "user not found")
 		return
 	}
 	h.audit(r.Context(), "user.deleted", userID, email, nil)
-	h.json(w, http.StatusOK, map[string]bool{"success": true})
+	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
 }
 
 func (h *AdminHandler) handleGrantCourse(w http.ResponseWriter, r *http.Request, userID string) {
@@ -551,7 +576,7 @@ func (h *AdminHandler) handleGrantCourse(w http.ResponseWriter, r *http.Request,
 		CourseID string `json:"course_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.CourseID == "" {
-		h.jsonErr(w, http.StatusBadRequest, "course_id is required")
+		writeErr(w, http.StatusBadRequest, "course_id is required")
 		return
 	}
 	_, err := h.Pool.Exec(r.Context(), `
@@ -561,12 +586,12 @@ func (h *AdminHandler) handleGrantCourse(w http.ResponseWriter, r *http.Request,
 	`, userID, req.CourseID)
 	if err != nil {
 		h.Log.Error("grant course access failed", zap.Error(err))
-		h.jsonErr(w, http.StatusInternalServerError, err.Error())
+		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	h.audit(r.Context(), "course.granted", userID, h.emailOf(r.Context(), userID),
 		map[string]interface{}{"course_id": req.CourseID})
-	h.json(w, http.StatusOK, map[string]bool{"success": true})
+	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
 }
 
 func (h *AdminHandler) handleRevokeCourse(w http.ResponseWriter, r *http.Request, userID, courseID string) {
@@ -574,102 +599,52 @@ func (h *AdminHandler) handleRevokeCourse(w http.ResponseWriter, r *http.Request
 		`DELETE FROM user_courses WHERE user_id = $1::uuid AND course_id = $2`, userID, courseID)
 	if err != nil {
 		h.Log.Error("revoke course access failed", zap.Error(err))
-		h.jsonErr(w, http.StatusInternalServerError, err.Error())
+		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	h.audit(r.Context(), "course.revoked", userID, h.emailOf(r.Context(), userID),
 		map[string]interface{}{"course_id": courseID})
-	h.json(w, http.StatusOK, map[string]bool{"success": true})
+	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Internal DB helpers
 // ─────────────────────────────────────────────────────────────────────────────
 
-func (h *AdminHandler) bulkUpsertUsers(ctx context.Context, rows []importUserRow, sendWelcome bool) []importRowResult {
-	results := make([]importRowResult, 0, len(rows))
-	for _, row := range rows {
-		if row.Email == "" || row.Name == "" || row.Password == "" {
-			results = append(results, importRowResult{
-				Email:   row.Email,
-				Success: false,
-				Message: "email, name and password are required",
-			})
-			continue
-		}
-		role := row.Role
-		if role == "" {
-			role = "student"
-		}
-
-		hashed, err := pkgauth.HashPassword(row.Password)
-		if err != nil {
-			results = append(results, importRowResult{
-				Email:   row.Email,
-				Success: false,
-				Message: fmt.Sprintf("hash password: %v", err),
-			})
-			continue
-		}
-
-		// (xmax = 0) is true only when this row was inserted, not updated —
-		// so a welcome email goes to genuinely new accounts and never re-mails
-		// (and silently resets the password of) somebody who already exists.
-		var userID string
-		var isNewAccount bool
-		err = h.Pool.QueryRow(ctx, `
-			INSERT INTO users (email, name, password, role)
-			VALUES ($1, $2, $3, $4)
-			ON CONFLICT (email)
-			DO UPDATE SET name = EXCLUDED.name, password = EXCLUDED.password, role = EXCLUDED.role, updated_at = now()
-			RETURNING id::text, (xmax = 0)
-		`, row.Email, row.Name, hashed, role).Scan(&userID, &isNewAccount)
-		if err != nil {
-			results = append(results, importRowResult{
-				Email:   row.Email,
-				Success: false,
-				Message: fmt.Sprintf("upsert user: %v", err),
-			})
-			continue
-		}
-
-		// Persist phone on the profile row. Blank phone still creates the row so
-		// the profile page has something to show; a later edit overwrites it.
-		if row.Phone != "" {
-			_, _ = h.Pool.Exec(ctx, `
-				INSERT INTO user_profiles (user_id, phone)
-				VALUES ($1::uuid, $2)
-				ON CONFLICT (user_id) DO UPDATE SET phone = EXCLUDED.phone, updated_at = now()
-			`, userID, row.Phone)
-		}
-
-		for _, courseID := range row.CourseIDs {
-			if courseID == "" {
-				continue
-			}
-			_, _ = h.Pool.Exec(ctx, `
-				INSERT INTO user_courses (user_id, course_id)
-				VALUES ($1::uuid, $2)
-				ON CONFLICT (user_id, course_id) DO NOTHING
-			`, userID, courseID)
-		}
-
-		if sendWelcome && isNewAccount && h.Mailer != nil {
-			// row.Password is the plaintext the admin generated; it exists only
-			// here, before it is hashed away, which is the one moment we can
-			// tell the new user what it is.
-			h.Mailer.notifyNewUser(row.Name, row.Email, row.Password)
-		}
-
-		results = append(results, importRowResult{
-			Email:     row.Email,
-			Success:   true,
-			Message:   "imported successfully",
-			Emailed:   sendWelcome && isNewAccount && h.Mailer != nil && h.Mailer.enabled(),
-			IsNewUser: isNewAccount,
-		})
+// dropMemberships removes every company membership of the given users. The
+// table has no foreign key to users, so nothing else cleans it up, and a
+// demoted recruiter's existing token would keep opening the company's tests.
+// It runs after the users statement in the same transaction: that one holds the
+// row locks, so a membership being added at the same moment is seen here.
+func dropMemberships(ctx context.Context, tx pgx.Tx, userIDs []string) error {
+	if len(userIDs) == 0 {
+		return nil
 	}
-	return results
+	if _, err := tx.Exec(ctx, `DELETE FROM company_members WHERE user_id = ANY($1::uuid[])`, userIDs); err != nil {
+		return fmt.Errorf("remove company memberships: %w", err)
+	}
+	return nil
+}
+
+// execUser runs one statement against a user, together with the removal of
+// their company memberships when dropCompanies is set.
+func (h *AdminHandler) execUser(ctx context.Context, userID string, dropCompanies bool, sql string, args ...any) (pgconn.CommandTag, error) {
+	tx, err := h.Pool.Begin(ctx)
+	if err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+
+	tag, err := tx.Exec(ctx, sql, args...)
+	if err != nil {
+		return tag, err
+	}
+	if dropCompanies && tag.RowsAffected() > 0 {
+		if err := dropMemberships(ctx, tx, []string{userID}); err != nil {
+			return tag, err
+		}
+	}
+	return tag, tx.Commit(ctx)
 }
 
 func (h *AdminHandler) listUsers(ctx context.Context, page, pageSize int, f userFilters) ([]adminUserRow, int, error) {
@@ -732,19 +707,3 @@ func (h *AdminHandler) listUsers(ctx context.Context, page, pageSize int, f user
 	}
 	return users, total, nil
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// JSON helpers
-// ─────────────────────────────────────────────────────────────────────────────
-
-func (h *AdminHandler) json(w http.ResponseWriter, status int, v interface{}) {
-	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(v) //nolint:errcheck
-}
-
-func (h *AdminHandler) jsonErr(w http.ResponseWriter, status int, msg string) {
-	h.json(w, status, map[string]string{"error": msg})
-}
-
-// Ensure pgx is used (avoid import cycle if pool comes from api-gateway's own init).
-var _ = pgx.ErrNoRows

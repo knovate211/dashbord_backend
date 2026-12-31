@@ -286,13 +286,13 @@ func main() {
 			Difficulty: "Easy",
 			Topic:      "HTML",
 			XP:         20,
-			Statement:  "Write an HTML image tag pointing to 'logo.png' with an alt description 'Knovate Logo'.",
+			Statement:  "Write an HTML image tag pointing to 'logo.png' with an alt description 'Knovete Logo'.",
 			SetID:      "54574a34-9a68-4e65-ab9a-af05db4ca005",
 			Tags:       []string{"HTML", "Frontend"},
 			Examples: []Example{
 				{
-					Input:       "logo.png, Knovate Logo",
-					Output:      "<img src=\"logo.png\" alt=\"Knovate Logo\">",
+					Input:       "logo.png, Knovete Logo",
+					Output:      "<img src=\"logo.png\" alt=\"Knovete Logo\">",
 					Explanation: "An img tag must contain src and alt properties.",
 				},
 			},
@@ -301,16 +301,16 @@ func main() {
 			},
 			JavascriptSC: `function getImageTag() {
     // Write your code here
-    return '<img src="logo.png" alt="Knovate Logo">';
+    return '<img src="logo.png" alt="Knovete Logo">';
 }`,
-			PythonSC:     "def getImageTag():\n    return '<img src=\"logo.png\" alt=\"Knovate Logo\">'",
-			JavaSC:       "public class Solution {\n    public static String getImageTag() {\n        return \"<img src=\\\"logo.png\\\" alt=\\\"Knovate Logo\\\">\";\n    }\n}",
+			PythonSC:     "def getImageTag():\n    return '<img src=\"logo.png\" alt=\"Knovete Logo\">'",
+			JavaSC:       "public class Solution {\n    public static String getImageTag() {\n        return \"<img src=\\\"logo.png\\\" alt=\\\"Knovete Logo\\\">\";\n    }\n}",
 			CppSC:        "// C++ solution",
 			GoSC:         "// Go solution",
 			TestCases: []TestCase{
 				{
 					Input:    "None",
-					Expected: "<img src=\"logo.png\" alt=\"Knovate Logo\">",
+					Expected: "<img src=\"logo.png\" alt=\"Knovete Logo\">",
 					IsHidden: false,
 				},
 			},
@@ -3439,13 +3439,13 @@ func maximalRectangle(matrix [][]byte) int {
 		{
 			ID: "54574a34-9a68-4e65-ab9a-af05db4ca20d", Slug: "go-read-input-from-user", Title: "Read Input from User",
 			Difficulty: "Easy", Topic: "Variables & Data Types", XP: 20,
-			Statement: "Read a single word from stdin using `fmt.Scan` and print it back. If input is `Knovate`, output `Knovate`.",
+			Statement: "Read a single word from stdin using `fmt.Scan` and print it back. If input is `Knovete`, output `Knovete`.",
 			SetID: golangVarSetID, Tags: []string{"Go", "Input", "fmt.Scan"},
-			Examples: []Example{{Input: "Knovate", Output: "Knovate", Explanation: "fmt.Scan reads whitespace-delimited tokens."}},
+			Examples: []Example{{Input: "Knovete", Output: "Knovete", Explanation: "fmt.Scan reads whitespace-delimited tokens."}},
 			Hints:    []Hint{{Title: "fmt.Scan", Body: "var s string; fmt.Scan(&s); fmt.Println(s)"}},
 			GoSC:     "package main\n\nimport \"fmt\"\n\nfunc main() {\n\tvar s string\n\tfmt.Scan(&s)\n\tfmt.Println(s)\n}",
 			JavascriptSC: "// Go-specific", PythonSC: "# Go-specific", JavaSC: "// Go-specific", CppSC: "// Go-specific",
-			TestCases: []TestCase{{Input: "Knovate", Expected: "Knovate", IsHidden: false}},
+			TestCases: []TestCase{{Input: "Knovete", Expected: "Knovete", IsHidden: false}},
 		},
 		{
 			ID: "54574a34-9a68-4e65-ab9a-af05db4ca20e", Slug: "go-print-multiple-variables", Title: "Print Multiple Variables",

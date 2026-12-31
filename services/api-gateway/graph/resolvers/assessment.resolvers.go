@@ -74,10 +74,12 @@ func (c *AssessmentClients) ListAssessments(p graphql.ResolveParams) (interface{
 					return nil
 				}
 				return map[string]interface{}{
-					"requireFullscreen": a.Proctoring.RequireFullscreen,
-					"tabSwitchLimit":    int(a.Proctoring.TabSwitchLimit),
-					"blockCopyPaste":    a.Proctoring.BlockCopyPaste,
-					"webcam":            a.Proctoring.Webcam,
+					"requireFullscreen":  a.Proctoring.RequireFullscreen,
+					"tabSwitchLimit":     int(a.Proctoring.TabSwitchLimit),
+					"blockCopyPaste":     a.Proctoring.BlockCopyPaste,
+					"webcam":             a.Proctoring.Webcam,
+					"captureWebcam":      a.Proctoring.CaptureWebcam,
+					"requireScreenShare": a.Proctoring.RequireScreenShare,
 				}
 			}(),
 		})
@@ -202,6 +204,11 @@ func (c *AssessmentClients) RunAttemptCode(p graphql.ResolveParams) (interface{}
 	if err != nil {
 		return nil, err
 	}
+
+	if !learnerRuns.acquire(userID) {
+		return nil, errRunInFlight
+	}
+	defer learnerRuns.release(userID)
 
 	resp, err := c.AssessmentSvc.RunAttemptCode(p.Context, &assessmentv1.RunAttemptCodeRequest{
 		AttemptId:  stringArg(p, "attemptId"),
@@ -345,13 +352,16 @@ func attemptStateToMap(s *assessmentv1.AttemptState) map[string]interface{} {
 
 	proctoring := map[string]interface{}{
 		"requireFullscreen": false, "tabSwitchLimit": 0, "blockCopyPaste": false, "webcam": false,
+		"captureWebcam": false, "requireScreenShare": false,
 	}
 	if s.Proctoring != nil {
 		proctoring = map[string]interface{}{
-			"requireFullscreen": s.Proctoring.RequireFullscreen,
-			"tabSwitchLimit":    int(s.Proctoring.TabSwitchLimit),
-			"blockCopyPaste":    s.Proctoring.BlockCopyPaste,
-			"webcam":            s.Proctoring.Webcam,
+			"requireFullscreen":  s.Proctoring.RequireFullscreen,
+			"tabSwitchLimit":     int(s.Proctoring.TabSwitchLimit),
+			"blockCopyPaste":     s.Proctoring.BlockCopyPaste,
+			"webcam":             s.Proctoring.Webcam,
+			"captureWebcam":      s.Proctoring.CaptureWebcam,
+			"requireScreenShare": s.Proctoring.RequireScreenShare,
 		}
 	}
 

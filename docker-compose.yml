@@ -76,18 +76,22 @@ services:
   db-migrate:
     image: migrate/migrate:v4.17.1
     volumes:
+      - ./services/user-service/migrations:/migrations/user-service:ro
       - ./services/problem-service/migrations:/migrations/problem-service:ro
       - ./services/submission-service/migrations:/migrations/submission-service:ro
       - ./services/progress-service/migrations:/migrations/progress-service:ro
       - ./services/assessment-service/migrations:/migrations/assessment-service:ro
+      - ./services/api-gateway/migrations:/migrations/api-gateway:ro
     entrypoint:
       - sh
       - -c
       - |
+        /migrate -path=/migrations/user-service -database 'postgres://skillofide:password@postgres:5432/skillofide?sslmode=disable&x-migrations-table=schema_migrations_user' up && \
         /migrate -path=/migrations/problem-service -database 'postgres://skillofide:password@postgres:5432/skillofide?sslmode=disable&x-migrations-table=schema_migrations_problem' up && \
         /migrate -path=/migrations/submission-service -database 'postgres://skillofide:password@postgres:5432/skillofide?sslmode=disable&x-migrations-table=schema_migrations_submission' up && \
         /migrate -path=/migrations/progress-service -database 'postgres://skillofide:password@postgres:5432/skillofide?sslmode=disable&x-migrations-table=schema_migrations_progress' up && \
-        /migrate -path=/migrations/assessment-service -database 'postgres://skillofide:password@postgres:5432/skillofide?sslmode=disable&x-migrations-table=schema_migrations_assessment' up
+        /migrate -path=/migrations/assessment-service -database 'postgres://skillofide:password@postgres:5432/skillofide?sslmode=disable&x-migrations-table=schema_migrations_assessment' up && \
+        /migrate -path=/migrations/api-gateway -database 'postgres://skillofide:password@postgres:5432/skillofide?sslmode=disable&x-migrations-table=schema_migrations_gateway' up
     depends_on:
       postgres:
         condition: service_healthy
@@ -126,8 +130,11 @@ services:
       EXEC_STARTUP_GRACE_MS: ${EXEC_STARTUP_GRACE_MS:-3000}
       # How many sandboxed runs may execute at once. Each is pinned to one CPU,
       # so oversubscribing does not add throughput — it makes every run slow
-      # enough to fail its time limit. Defaults to CPUs-2.
+      # enough to fail its time limit. Defaults to CPUs/2.
       EXEC_MAX_CONCURRENT: ${EXEC_MAX_CONCURRENT:-}
+      # How long a Run waits for a free runner before the learner is told the
+      # runner is busy. Submissions are queued and never wait on this.
+      EXEC_RUN_QUEUE_WAIT_MS: ${EXEC_RUN_QUEUE_WAIT_MS:-}
       PROBLEM_SERVICE_ADDR: problem-service:50051
       NATS_URL: nats://nats:4222
       GRPC_PORT: "50052"
@@ -212,6 +219,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      db-migrate:
+        condition: service_completed_successfully
 
   assessment-service:
     build:
@@ -261,6 +270,9 @@ services:
       LOG_LEVEL: info
       # RapidAPI key for JSearch, backing the Placement job board.
       JSEARCH_API_KEY: ${JSEARCH_API_KEY}
+      # Gemini key for the course pages' AI mentor chat. Empty disables it.
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-}
       # Enquiry alerts. Leave SMTP_HOST empty to disable — enquiries are still
       # captured, they are just logged instead of emailed.
       # Defaults point at the local mailpit inbox so email works out of the box
@@ -270,15 +282,18 @@ services:
       SMTP_PORT: ${SMTP_PORT:-1025}
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASS: ${SMTP_PASS:-}
-      SMTP_FROM: ${SMTP_FROM:-no-reply@knovate.local}
-      INQUIRY_NOTIFY_TO: ${INQUIRY_NOTIFY_TO:-admissions@knovate.local}
+      SMTP_FROM: ${SMTP_FROM:-no-reply@knovete.local}
+      INQUIRY_NOTIFY_TO: ${INQUIRY_NOTIFY_TO:-admissions@knovete.local}
       # Where a scholarship applicant is redirected to sit their test. The claim
       # link is built from this, so in production it must be the test portal's
       # public origin — a wrong value sends every applicant nowhere.
       APP_BASE_URL: ${APP_BASE_URL:-http://localhost:5173}
+      # Where company recruiters sign in (the staff panel). Goes in the email a
+      # new recruiter gets; empty leaves the address out.
+      ADMIN_BASE_URL: ${ADMIN_BASE_URL:-http://localhost:5174}
       # Staff alerts for new scholarship applications. Falls back to
       # INQUIRY_NOTIFY_TO when unset.
-      SCHOLARSHIP_NOTIFY_TO: ${SCHOLARSHIP_NOTIFY_TO:-admissions@knovate.local}
+      SCHOLARSHIP_NOTIFY_TO: ${SCHOLARSHIP_NOTIFY_TO:-admissions@knovete.local}
       # Online payment (Cashfree) for course enrolment and certification
       # exams. Leave the keys empty to keep online payment off — the site then
       # offers "request a callback" instead. CASHFREE_ENV is sandbox unless set
@@ -314,13 +329,22 @@ services:
     ports:
       - "8080:8080"
     depends_on:
-      - problem-service
-      - submission-service
-      - execution-service
-      - progress-service
-      - notification-service
-      - user-service
-      - assessment-service
+      db-migrate:
+        condition: service_completed_successfully
+      problem-service:
+        condition: service_started
+      submission-service:
+        condition: service_started
+      execution-service:
+        condition: service_started
+      progress-service:
+        condition: service_started
+      notification-service:
+        condition: service_started
+      user-service:
+        condition: service_started
+      assessment-service:
+        condition: service_started
 
 volumes:
   postgres_data:

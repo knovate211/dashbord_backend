@@ -89,10 +89,12 @@ var attemptSectionType = graphql.NewObject(graphql.ObjectConfig{
 var proctoringType = graphql.NewObject(graphql.ObjectConfig{
 	Name: "Proctoring",
 	Fields: graphql.Fields{
-		"requireFullscreen": &graphql.Field{Type: graphql.Boolean},
-		"tabSwitchLimit":    &graphql.Field{Type: graphql.Int},
-		"blockCopyPaste":    &graphql.Field{Type: graphql.Boolean},
-		"webcam":            &graphql.Field{Type: graphql.Boolean},
+		"requireFullscreen":  &graphql.Field{Type: graphql.Boolean},
+		"tabSwitchLimit":     &graphql.Field{Type: graphql.Int},
+		"blockCopyPaste":     &graphql.Field{Type: graphql.Boolean},
+		"webcam":             &graphql.Field{Type: graphql.Boolean},
+		"captureWebcam":      &graphql.Field{Type: graphql.Boolean},
+		"requireScreenShare": &graphql.Field{Type: graphql.Boolean},
 	},
 })
 

@@ -12,6 +12,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/reflection"
 
+	pkgconfig "github.com/knovate211/pkg/config"
 	pkgdb "github.com/knovate211/pkg/database"
 	pkglog "github.com/knovate211/pkg/logger"
 	"github.com/knovate211/proto/codec" // register JSON codec
@@ -40,30 +41,17 @@ func main() {
 
 	// ── Build layers ─────────────────────────────────────────────────────────
 	repo := repository.New(pool)
-	
-	// Ensure users table and seed data
-	if err := repo.EnsureUsersTable(ctx); err != nil {
-		log.Fatal("ensure users table failed", zap.Error(err))
-	}
-	log.Info("users table verified and seeded successfully")
 
-	// Ensure user_profiles table
-	if err := repo.EnsureProfileTable(ctx); err != nil {
-		log.Fatal("failed to ensure user_profiles table", zap.Error(err))
+	// The tables come from services/user-service/migrations, applied by the
+	// db-migrate container before this service starts. Only seed data is
+	// written here, because it needs Go (bcrypt, quiz_seed_data.go).
+	if err := repo.SeedDefaultAdmins(ctx); err != nil {
+		log.Fatal("seed default admins failed (have the migrations run?)", zap.Error(err))
 	}
-
-	// Ensure user_courses table
-	if err := repo.EnsureUserCoursesTable(ctx); err != nil {
-		log.Fatal("failed to ensure user_courses table", zap.Error(err))
+	if err := repo.SyncQuizKeys(ctx); err != nil {
+		log.Fatal("sync quiz keys failed (have the migrations run?)", zap.Error(err))
 	}
-	log.Info("user_profiles table verified successfully")
-
-	// Ensure quiz tables and seed keys
-	if err := repo.EnsureQuizTables(ctx); err != nil {
-		log.Fatal("failed to ensure quiz tables", zap.Error(err))
-	}
-	log.Info("quiz tables verified and seeded successfully")
-
+	log.Info("default admins and quiz keys are in place")
 
 	h := handler.New(repo, log)
 
@@ -103,15 +91,8 @@ type config struct {
 
 func loadConfig() config {
 	return config{
-		postgresDSN: env("POSTGRES_DSN", "postgres://skillofide:password@localhost:5432/skillofide?sslmode=disable"),
-		grpcPort:    env("GRPC_PORT", "50055"),
-		logLevel:    env("LOG_LEVEL", "info"),
+		postgresDSN: pkgconfig.Env("POSTGRES_DSN", "postgres://skillofide:password@localhost:5432/skillofide?sslmode=disable"),
+		grpcPort:    pkgconfig.Env("GRPC_PORT", "50055"),
+		logLevel:    pkgconfig.Env("LOG_LEVEL", "info"),
 	}
-}
-
-func env(key, fallback string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return fallback
 }

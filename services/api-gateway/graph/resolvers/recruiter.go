@@ -3,14 +3,18 @@ package resolvers
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"go.uber.org/zap"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	"github.com/knovate211/api-gateway/middleware"
+	"github.com/knovate211/pkg/ids"
 	assessmentv1 "github.com/knovate211/proto/assessment/v1"
 )
 
@@ -26,6 +30,11 @@ import (
 type RecruiterHandler struct {
 	AssessmentSvc assessmentv1.AssessmentServiceClient
 	Log           *zap.Logger
+	// Pool creates recruiter accounts and writes the audit trail. nil (no
+	// DATABASE_URL) turns the add-recruiter route off and skips auditing.
+	Pool *pgxpool.Pool
+	// Mailer tells a new recruiter how to sign in; nil sends nothing.
+	Mailer *userMailer
 }
 
 func (h *RecruiterHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -39,16 +48,20 @@ func (h *RecruiterHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	role := middleware.RoleFromContext(r.Context())
 	userID := middleware.UserIDFromContext(r.Context())
 	if userID == "" {
-		h.fail(w, http.StatusUnauthorized, "authentication required")
+		writeErr(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
-	if role != "recruiter" && role != "admin" {
-		h.fail(w, http.StatusForbidden, "recruiter access required")
+	if !requireRole(w, role, "recruiter access required", "admin", "recruiter") {
 		return
 	}
 
 	path := strings.TrimRight(strings.TrimPrefix(r.URL.Path, "/api/recruiter"), "/")
 	seg := strings.Split(strings.TrimPrefix(path, "/"), "/")
+
+	if !validPathIDs(seg) {
+		writeErr(w, http.StatusNotFound, "not found")
+		return
+	}
 
 	switch {
 	// ── Companies ─────────────────────────────────────────────────────────────
@@ -56,10 +69,16 @@ func (h *RecruiterHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.listCompanies(w, r, role, userID)
 	case path == "/companies" && r.Method == http.MethodPost:
 		h.adminOnly(w, r, role, h.createCompany)
+	case len(seg) == 2 && seg[0] == "companies" && r.Method == http.MethodPatch:
+		h.adminOnly(w, r, role, func(w http.ResponseWriter, r *http.Request) { h.updateCompany(w, r, seg[1]) })
 	case len(seg) == 3 && seg[0] == "companies" && seg[2] == "members" && r.Method == http.MethodGet:
 		h.listCompanyMembers(w, r, role, userID, seg[1])
 	case len(seg) == 3 && seg[0] == "companies" && seg[2] == "members" && r.Method == http.MethodPost:
 		h.adminOnly(w, r, role, func(w http.ResponseWriter, r *http.Request) { h.addCompanyMember(w, r, seg[1]) })
+	case len(seg) == 4 && seg[0] == "companies" && seg[2] == "members" && r.Method == http.MethodDelete:
+		h.adminOnly(w, r, role, func(w http.ResponseWriter, r *http.Request) { h.removeCompanyMember(w, r, seg[1], seg[3]) })
+	case len(seg) == 3 && seg[0] == "companies" && seg[2] == "recruiters" && r.Method == http.MethodPost:
+		h.adminOnly(w, r, role, func(w http.ResponseWriter, r *http.Request) { h.addRecruiter(w, r, seg[1]) })
 
 	// ── MCQ bank ──────────────────────────────────────────────────────────────
 	// A recruiter works inside one company's bank: reads see that company's
@@ -89,9 +108,9 @@ func (h *RecruiterHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case len(seg) == 3 && seg[0] == "assessments" && seg[2] == "sections" && r.Method == http.MethodPost:
 		h.guard(w, r, role, userID, seg[1], func() { h.upsertSection(w, r, seg[1], userID) })
 	case len(seg) == 4 && seg[0] == "assessments" && seg[2] == "sections" && r.Method == http.MethodDelete:
-		h.guard(w, r, role, userID, seg[1], func() { h.deleteSection(w, r, seg[3], userID) })
+		h.guard(w, r, role, userID, seg[1], func() { h.deleteSection(w, r, seg[1], seg[3], userID) })
 	case len(seg) == 5 && seg[0] == "assessments" && seg[2] == "sections" && seg[4] == "questions" && r.Method == http.MethodPut:
-		h.guard(w, r, role, userID, seg[1], func() { h.setSectionQuestions(w, r, seg[3], userID) })
+		h.guard(w, r, role, userID, seg[1], func() { h.setSectionQuestions(w, r, seg[1], seg[3], userID, role) })
 
 	// ── Invitations ───────────────────────────────────────────────────────────
 	case len(seg) == 3 && seg[0] == "assessments" && seg[2] == "invite" && r.Method == http.MethodPost:
@@ -120,8 +139,23 @@ func (h *RecruiterHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.guardShortlist(w, r, role, userID, seg[1], func() { h.setDecision(w, r, seg[1], seg[3], userID) })
 
 	default:
-		h.fail(w, http.StatusNotFound, "unknown recruiter endpoint")
+		writeErr(w, http.StatusNotFound, "unknown recruiter endpoint")
 	}
+}
+
+// validPathIDs reports whether every id in a route is a well-formed UUID.
+// Postgres raises an error on a malformed one, which would surface as a 500; an
+// id that cannot exist is simply not found.
+func validPathIDs(seg []string) bool {
+	for _, i := range []int{1, 3} {
+		if i >= len(seg) || (i == 1 && seg[0] == "mcq-bank" && seg[1] == "import") {
+			continue
+		}
+		if !ids.IsUUID(seg[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 // ─── Authorization helpers ────────────────────────────────────────────────────
@@ -137,7 +171,7 @@ func (h *RecruiterHandler) guard(w http.ResponseWriter, r *http.Request, role, u
 		return
 	}
 	if !resp.Allowed {
-		h.fail(w, http.StatusForbidden, resp.Reason)
+		writeErr(w, http.StatusForbidden, resp.Reason)
 		return
 	}
 	next()
@@ -148,7 +182,7 @@ func (h *RecruiterHandler) guard(w http.ResponseWriter, r *http.Request, role, u
 func (h *RecruiterHandler) guardAttempt(w http.ResponseWriter, r *http.Request, role, userID, attemptID string, next func()) {
 	report, err := h.AssessmentSvc.GetAttemptReport(r.Context(), &assessmentv1.GetAttemptReportRequest{AttemptId: attemptID})
 	if err != nil {
-		h.grpcFail(w, err, "attempt not found")
+		h.grpcFail(w, err, "could not load the attempt")
 		return
 	}
 	h.guard(w, r, role, userID, report.Summary.AssessmentId, next)
@@ -157,15 +191,14 @@ func (h *RecruiterHandler) guardAttempt(w http.ResponseWriter, r *http.Request, 
 func (h *RecruiterHandler) guardShortlist(w http.ResponseWriter, r *http.Request, role, userID, shortlistID string, next func()) {
 	sl, err := h.AssessmentSvc.GetShortlist(r.Context(), &assessmentv1.GetShortlistRequest{Id: shortlistID})
 	if err != nil {
-		h.grpcFail(w, err, "shortlist not found")
+		h.grpcFail(w, err, "could not load the shortlist")
 		return
 	}
 	h.guard(w, r, role, userID, sl.AssessmentId, next)
 }
 
 func (h *RecruiterHandler) adminOnly(w http.ResponseWriter, r *http.Request, role string, next func(http.ResponseWriter, *http.Request)) {
-	if role != "admin" {
-		h.fail(w, http.StatusForbidden, "admin access required")
+	if !requireRole(w, role, "admin access required", "admin") {
 		return
 	}
 	next(w, r)
@@ -188,7 +221,37 @@ func (h *RecruiterHandler) createCompany(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	resp, err := h.AssessmentSvc.CreateCompany(r.Context(), &req)
-	h.respond(w, resp, err, "could not create company")
+	if err != nil {
+		h.companyFail(w, err, "could not create company")
+		return
+	}
+	h.audit(r, "company.created", resp.Id, "", map[string]any{"company_id": resp.Id, "name": resp.Name})
+	h.respond(w, resp, nil, "")
+}
+
+func (h *RecruiterHandler) updateCompany(w http.ResponseWriter, r *http.Request, companyID string) {
+	var req assessmentv1.UpdateCompanyRequest
+	if !h.decode(w, r, &req) {
+		return
+	}
+	req.Id = companyID
+	resp, err := h.AssessmentSvc.UpdateCompany(r.Context(), &req)
+	if err != nil {
+		h.companyFail(w, err, "could not save the company")
+		return
+	}
+	h.audit(r, "company.updated", resp.Id, "", map[string]any{"company_id": resp.Id, "name": resp.Name})
+	h.respond(w, resp, nil, "")
+}
+
+// companyFail is grpcFail plus the code the admin panel uses to tell "that name
+// is taken" apart from other failures.
+func (h *RecruiterHandler) companyFail(w http.ResponseWriter, err error, fallback string) {
+	if st, ok := status.FromError(err); ok && st.Code() == codes.AlreadyExists {
+		writeErrCode(w, http.StatusConflict, st.Message(), "company_exists", nil)
+		return
+	}
+	h.grpcFail(w, err, fallback)
 }
 
 func (h *RecruiterHandler) listCompanyMembers(w http.ResponseWriter, r *http.Request, role, userID, companyID string) {
@@ -196,7 +259,7 @@ func (h *RecruiterHandler) listCompanyMembers(w http.ResponseWriter, r *http.Req
 		UserId: userID, Role: role, CompanyId: companyID,
 	})
 	if err != nil || !auth.Allowed {
-		h.fail(w, http.StatusForbidden, "not a member of this company")
+		writeErr(w, http.StatusForbidden, "not a member of this company")
 		return
 	}
 	resp, err := h.AssessmentSvc.ListCompanyMembers(r.Context(), &assessmentv1.ListCompanyMembersRequest{CompanyId: companyID})
@@ -209,8 +272,30 @@ func (h *RecruiterHandler) addCompanyMember(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	req.CompanyId = companyID
+	if req.Role == "" {
+		req.Role = "recruiter"
+	}
 	resp, err := h.AssessmentSvc.AddCompanyMember(r.Context(), &req)
-	h.respond(w, resp, err, "could not add member")
+	if err != nil {
+		h.grpcFail(w, err, "could not add member")
+		return
+	}
+	h.auditMember(r, "company.member_added", companyID, req.UserId, map[string]any{
+		"member_role": req.Role, "account_created": false, "role_changed": false,
+	})
+	h.respond(w, resp, nil, "")
+}
+
+func (h *RecruiterHandler) removeCompanyMember(w http.ResponseWriter, r *http.Request, companyID, memberID string) {
+	resp, err := h.AssessmentSvc.RemoveCompanyMember(r.Context(), &assessmentv1.RemoveCompanyMemberRequest{
+		CompanyId: companyID, UserId: memberID,
+	})
+	if err != nil {
+		h.grpcFail(w, err, "could not remove member")
+		return
+	}
+	h.auditMember(r, "company.member_removed", companyID, memberID, map[string]any{})
+	h.respond(w, resp, nil, "")
 }
 
 // ─── MCQ bank ─────────────────────────────────────────────────────────────────
@@ -228,7 +313,7 @@ func (h *RecruiterHandler) recruiterCompany(w http.ResponseWriter, r *http.Reque
 			UserId: userID, Role: role, CompanyId: requested,
 		})
 		if err != nil || !auth.Allowed {
-			h.fail(w, http.StatusForbidden, "not a member of this company")
+			writeErr(w, http.StatusForbidden, "not a member of this company")
 			return "", false
 		}
 		return requested, true
@@ -240,19 +325,24 @@ func (h *RecruiterHandler) recruiterCompany(w http.ResponseWriter, r *http.Reque
 	}
 	switch len(companies.Companies) {
 	case 0:
-		h.fail(w, http.StatusForbidden, "your account is not linked to a company yet")
+		writeErr(w, http.StatusForbidden, "your account is not linked to a company yet")
 		return "", false
 	case 1:
 		return companies.Companies[0].Id, true
 	default:
-		h.fail(w, http.StatusBadRequest, "choose which company to work in")
+		writeErr(w, http.StatusBadRequest, "choose which company to work in")
 		return "", false
 	}
 }
 
 func (h *RecruiterHandler) listMcq(w http.ResponseWriter, r *http.Request, role, userID string) {
 	q := r.URL.Query()
-	companyID, ok := h.recruiterCompany(w, r, role, userID, q.Get("companyId"))
+	requested := q.Get("companyId")
+	if requested != "" && !ids.IsUUID(requested) {
+		writeErr(w, http.StatusNotFound, "company not found")
+		return
+	}
+	companyID, ok := h.recruiterCompany(w, r, role, userID, requested)
 	if !ok {
 		return
 	}
@@ -330,58 +420,37 @@ func (h *RecruiterHandler) listAssessments(w http.ResponseWriter, r *http.Reques
 	q := r.URL.Query()
 	companyID := q.Get("companyId")
 
+	if companyID != "" && !ids.IsUUID(companyID) {
+		writeErr(w, http.StatusNotFound, "company not found")
+		return
+	}
+
 	// A recruiter may only list within a company they belong to. Without an
 	// explicit company filter, scope the listing to their memberships.
+	memberID := ""
 	if role != "admin" {
 		if companyID != "" {
 			auth, err := h.AssessmentSvc.Authorize(r.Context(), &assessmentv1.AuthorizeRequest{
 				UserId: userID, Role: role, CompanyId: companyID,
 			})
 			if err != nil || !auth.Allowed {
-				h.fail(w, http.StatusForbidden, "not a member of this company")
+				writeErr(w, http.StatusForbidden, "not a member of this company")
 				return
 			}
 		} else {
-			h.listAssessmentsForMemberships(w, r, userID, q)
-			return
+			memberID = userID
 		}
 	}
 
 	resp, err := h.AssessmentSvc.ListAssessments(r.Context(), &assessmentv1.ListAssessmentsRequest{
 		CompanyId: companyID,
+		MemberId:  memberID,
 		Purpose:   q.Get("purpose"),
 		Status:    q.Get("status"),
 		Page:      intQuery(q.Get("page"), 1),
 		PageSize:  intQuery(q.Get("pageSize"), 50),
 	})
 	h.respond(w, resp, err, "could not list assessments")
-}
-
-// listAssessmentsForMemberships unions the assessments of every company the
-// recruiter belongs to.
-func (h *RecruiterHandler) listAssessmentsForMemberships(w http.ResponseWriter, r *http.Request, userID string, q map[string][]string) {
-	companies, err := h.AssessmentSvc.ListCompanies(r.Context(), &assessmentv1.ListCompaniesRequest{UserId: userID})
-	if err != nil {
-		h.grpcFail(w, err, "could not list companies")
-		return
-	}
-
-	out := &assessmentv1.ListAssessmentsResponse{Assessments: []*assessmentv1.Assessment{}}
-	for _, c := range companies.Companies {
-		resp, err := h.AssessmentSvc.ListAssessments(r.Context(), &assessmentv1.ListAssessmentsRequest{
-			CompanyId: c.Id,
-			Purpose:   first(q["purpose"]),
-			Status:    first(q["status"]),
-			PageSize:  200,
-		})
-		if err != nil {
-			h.grpcFail(w, err, "could not list assessments")
-			return
-		}
-		out.Assessments = append(out.Assessments, resp.Assessments...)
-		out.Total += resp.Total
-	}
-	h.respond(w, out, nil, "")
 }
 
 func (h *RecruiterHandler) createAssessment(w http.ResponseWriter, r *http.Request, role, userID string) {
@@ -396,11 +465,11 @@ func (h *RecruiterHandler) createAssessment(w http.ResponseWriter, r *http.Reque
 			UserId: userID, Role: role, CompanyId: a.CompanyId,
 		})
 		if err != nil || !auth.Allowed {
-			h.fail(w, http.StatusForbidden, "not a member of this company")
+			writeErr(w, http.StatusForbidden, "not a member of this company")
 			return
 		}
 	} else if role != "admin" {
-		h.fail(w, http.StatusForbidden, "a recruiter must create tests under a company")
+		writeErr(w, http.StatusForbidden, "a recruiter must create tests under a company")
 		return
 	}
 	// A recruiter's test is always an invite-only hiring test. A "practice"
@@ -465,12 +534,14 @@ func (h *RecruiterHandler) upsertSection(w http.ResponseWriter, r *http.Request,
 	h.respond(w, resp, err, "could not save the section")
 }
 
-func (h *RecruiterHandler) deleteSection(w http.ResponseWriter, r *http.Request, sectionID, userID string) {
-	resp, err := h.AssessmentSvc.DeleteSection(r.Context(), &assessmentv1.DeleteSectionRequest{Id: sectionID, ActorId: userID})
+func (h *RecruiterHandler) deleteSection(w http.ResponseWriter, r *http.Request, assessmentID, sectionID, userID string) {
+	resp, err := h.AssessmentSvc.DeleteSection(r.Context(), &assessmentv1.DeleteSectionRequest{
+		Id: sectionID, AssessmentId: assessmentID, ActorId: userID,
+	})
 	h.respond(w, resp, err, "could not delete the section")
 }
 
-func (h *RecruiterHandler) setSectionQuestions(w http.ResponseWriter, r *http.Request, sectionID, userID string) {
+func (h *RecruiterHandler) setSectionQuestions(w http.ResponseWriter, r *http.Request, assessmentID, sectionID, userID, role string) {
 	var body struct {
 		Questions []*assessmentv1.SectionQuestion `json:"questions"`
 	}
@@ -478,7 +549,8 @@ func (h *RecruiterHandler) setSectionQuestions(w http.ResponseWriter, r *http.Re
 		return
 	}
 	resp, err := h.AssessmentSvc.SetSectionQuestions(r.Context(), &assessmentv1.SetSectionQuestionsRequest{
-		SectionId: sectionID, ActorId: userID, Questions: body.Questions,
+		SectionId: sectionID, AssessmentId: assessmentID, ActorId: userID, ActorRole: role,
+		Questions: body.Questions,
 	})
 	h.respond(w, resp, err, "could not save the questions")
 }
@@ -505,6 +577,9 @@ func (h *RecruiterHandler) listInvites(w http.ResponseWriter, r *http.Request, a
 func (h *RecruiterHandler) listAttempts(w http.ResponseWriter, r *http.Request, assessmentID string) {
 	q := r.URL.Query()
 	minScore, _ := strconv.ParseFloat(q.Get("minScore"), 64)
+	if math.IsNaN(minScore) || math.IsInf(minScore, 0) {
+		minScore = 0 // ParseFloat accepts these words, JSON does not; ignored like any non-number
+	}
 	resp, err := h.AssessmentSvc.ListAttempts(r.Context(), &assessmentv1.ListAttemptsRequest{
 		AssessmentId: assessmentID,
 		Status:       q.Get("status"),
@@ -537,14 +612,18 @@ func (h *RecruiterHandler) gradeDescriptive(w http.ResponseWriter, r *http.Reque
 }
 
 func (h *RecruiterHandler) exportResults(w http.ResponseWriter, r *http.Request, assessmentID string) {
+	shortlistID := r.URL.Query().Get("shortlistId")
 	resp, err := h.AssessmentSvc.ExportResults(r.Context(), &assessmentv1.ExportResultsRequest{
 		AssessmentId: assessmentID,
-		ShortlistId:  r.URL.Query().Get("shortlistId"),
+		ShortlistId:  shortlistID,
 	})
 	if err != nil {
 		h.grpcFail(w, err, "could not export results")
 		return
 	}
+	h.audit(r, "results.exported", assessmentID, "", map[string]any{
+		"assessment_id": assessmentID, "shortlist_id": shortlistID,
+	})
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", resp.Filename))
 	_, _ = w.Write([]byte(resp.Csv))
@@ -591,7 +670,7 @@ func (h *RecruiterHandler) setDecision(w http.ResponseWriter, r *http.Request, s
 
 func (h *RecruiterHandler) decode(w http.ResponseWriter, r *http.Request, v any) bool {
 	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
-		h.fail(w, http.StatusBadRequest, "invalid request body")
+		writeErr(w, http.StatusBadRequest, "invalid request body")
 		return false
 	}
 	return true
@@ -607,10 +686,11 @@ func (h *RecruiterHandler) respond(w http.ResponseWriter, payload any, err error
 
 // grpcFail translates a gRPC status into the matching HTTP status, so the UI
 // can tell "you may not do that" from "that does not exist" from "we broke".
+// Only the last hides the service's own message, which may be raw SQL text.
 func (h *RecruiterHandler) grpcFail(w http.ResponseWriter, err error, fallback string) {
 	st, ok := status.FromError(err)
 	if !ok {
-		h.fail(w, http.StatusInternalServerError, fallback)
+		writeErr(w, http.StatusInternalServerError, fallback)
 		return
 	}
 	code := http.StatusInternalServerError
@@ -621,21 +701,15 @@ func (h *RecruiterHandler) grpcFail(w http.ResponseWriter, err error, fallback s
 		code = http.StatusForbidden
 	case "InvalidArgument":
 		code = http.StatusBadRequest
-	case "FailedPrecondition", "ResourceExhausted":
+	case "FailedPrecondition", "ResourceExhausted", "AlreadyExists":
 		code = http.StatusConflict
 	}
 	if code == http.StatusInternalServerError {
 		h.Log.Error("recruiter request failed", zap.Error(err))
+		writeErr(w, code, fallback)
+		return
 	}
-	h.fail(w, code, st.Message())
-}
-
-func (h *RecruiterHandler) fail(w http.ResponseWriter, code int, msg string) {
-	if msg == "" {
-		msg = http.StatusText(code)
-	}
-	w.WriteHeader(code)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
+	writeErr(w, code, st.Message())
 }
 
 func intQuery(v string, fallback int32) int32 {
@@ -644,11 +718,4 @@ func intQuery(v string, fallback int32) int32 {
 		return fallback
 	}
 	return int32(n)
-}
-
-func first(v []string) string {
-	if len(v) == 0 {
-		return ""
-	}
-	return v[0]
 }

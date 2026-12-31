@@ -12,9 +12,11 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/knovate211/pkg/ids"
 	assessmentv1 "github.com/knovate211/proto/assessment/v1"
 )
 
@@ -111,7 +113,7 @@ func (r *Repo) ListAttempts(ctx context.Context, req *assessmentv1.ListAttemptsR
 	}
 	if req.Search != "" {
 		// One placeholder matched against both columns.
-		args = append(args, req.Search)
+		args = append(args, likeLiteral(req.Search))
 		clauses = append(clauses, fmt.Sprintf(
 			"(u.name ILIKE '%%' || $%d || '%%' OR u.email ILIKE '%%' || $%d || '%%')", len(args), len(args)))
 	}
@@ -127,16 +129,45 @@ func (r *Repo) ListAttempts(ctx context.Context, req *assessmentv1.ListAttemptsR
 	if err != nil {
 		return nil, err
 	}
+	stats, err := r.attemptTimeStats(ctx, req.AssessmentId)
+	if err != nil {
+		return nil, err
+	}
 	return &assessmentv1.ListAttemptsResponse{
-		Attempts: summaries,
-		Total:    total,
-		Page:     page,
-		PageSize: pageSize,
+		Attempts:  summaries,
+		Total:     total,
+		Page:      page,
+		PageSize:  pageSize,
+		TimeStats: stats,
 	}, nil
 }
 
+// attemptTimeStats summarises the time taken over every submitted attempt of a
+// test. Timestamps are cut to whole seconds first because that is all the API
+// sends, so these figures agree with the ones the admin panel works out per row.
+// The 15-second margin matches ranOutOfTime there.
+func (r *Repo) attemptTimeStats(ctx context.Context, assessmentID string) (*assessmentv1.AttemptTimeStats, error) {
+	st := &assessmentv1.AttemptTimeStats{}
+	if err := r.pool.QueryRow(ctx, `
+		SELECT COUNT(*),
+		       COALESCE(ROUND(AVG(t.secs)), 0)::bigint,
+		       COALESCE(MIN(t.secs), 0)::bigint,
+		       COALESCE(MAX(t.secs), 0)::bigint,
+		       COUNT(*) FILTER (WHERE t.minutes > 0 AND t.secs >= t.minutes * 60 - 15)
+		FROM  (SELECT GREATEST(EXTRACT(EPOCH FROM date_trunc('second', at.submitted_at)
+		                                        - date_trunc('second', at.started_at)), 0) AS secs,
+		              a.duration_minutes AS minutes
+		       FROM   attempts at JOIN assessments a ON a.id = at.assessment_id
+		       WHERE  at.assessment_id = $1 AND at.submitted_at IS NOT NULL) t
+	`, assessmentID).Scan(&st.Count, &st.AvgSeconds, &st.MinSeconds, &st.MaxSeconds, &st.TimedOut); err != nil {
+		return nil, fmt.Errorf("attempt time stats: %w", err)
+	}
+	return st, nil
+}
+
 // orderClause maps the client's sort key onto a whitelisted column. Anything
-// unrecognized falls back to score — the sort key is never interpolated raw.
+// unrecognized falls back to score — the sort key is never interpolated raw. The
+// attempt id settles every tie, so paging never repeats or skips a row.
 func orderClause(sortBy, sortDir string) string {
 	col := "at.score"
 	switch sortBy {
@@ -151,7 +182,7 @@ func orderClause(sortBy, sortDir string) string {
 	if strings.EqualFold(sortDir, "asc") {
 		dir = "ASC"
 	}
-	return col + " " + dir + " NULLS LAST, at.started_at DESC"
+	return col + " " + dir + " NULLS LAST, at.started_at DESC, at.id"
 }
 
 // GetAttemptReport is the recruiter's answer-by-answer view, including the
@@ -207,12 +238,15 @@ func (r *Repo) ComputeShortlist(ctx context.Context, req *assessmentv1.ComputeSh
 	if criteria == nil {
 		criteria = &assessmentv1.ShortlistCriteria{}
 	}
+	if err := validateCriteria(criteria); err != nil {
+		return nil, err
+	}
 
 	// Only finished attempts are rankable; one still evaluating has no final
 	// score and must not silently rank below everyone.
 	summaries, err := r.attemptSummaries(ctx,
 		`WHERE at.assessment_id = $1 AND at.status IN ('evaluated', 'disqualified')`,
-		[]any{req.AssessmentId}, "at.score DESC", 0, 0)
+		[]any{req.AssessmentId}, orderClause("score", "desc"), 0, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -270,6 +304,25 @@ func (r *Repo) ComputeShortlist(ctx context.Context, req *assessmentv1.ComputeSh
 		return nil, err
 	}
 	return out, nil
+}
+
+// validateCriteria rejects cut rules that cannot mean anything.
+func validateCriteria(c *assessmentv1.ShortlistCriteria) error {
+	if c.MinScorePercent < 0 || c.MinScorePercent > 100 {
+		return invalidf("minimum score must be between 0 and 100 percent")
+	}
+	if c.MinIntegrity < 0 || c.MinIntegrity > 100 {
+		return invalidf("minimum integrity must be between 0 and 100")
+	}
+	if c.TopN < 0 {
+		return invalidf("the number of candidates to keep cannot be negative")
+	}
+	for _, cutoff := range c.SectionCutoffs {
+		if cutoff < 0 {
+			return invalidf("a section's minimum marks cannot be negative")
+		}
+	}
+	return nil
 }
 
 // meetsCriteria applies the recruiter's cut rules to one attempt.
@@ -334,7 +387,7 @@ func (r *Repo) ListShortlists(ctx context.Context, assessmentID string) (*assess
 	rows, err := r.pool.Query(ctx, `
 		SELECT s.id::text, s.name, s.criteria, s.created_by::text, s.created_at,
 		       (SELECT COUNT(*) FROM shortlist_entries e WHERE e.shortlist_id = s.id)
-		FROM   shortlists s WHERE s.assessment_id = $1 ORDER BY s.created_at DESC
+		FROM   shortlists s WHERE s.assessment_id = $1 ORDER BY s.created_at DESC, s.id
 	`, assessmentID)
 	if err != nil {
 		return nil, fmt.Errorf("list shortlists: %w", err)
@@ -359,6 +412,9 @@ func (r *Repo) ListShortlists(ctx context.Context, assessmentID string) (*assess
 // GetShortlist loads a saved shortlist with its ranked entries and current
 // per-candidate decisions.
 func (r *Repo) GetShortlist(ctx context.Context, id string) (*assessmentv1.Shortlist, error) {
+	if !ids.IsUUID(id) {
+		return nil, ErrNotFound
+	}
 	s := &assessmentv1.Shortlist{Id: id, Criteria: &assessmentv1.ShortlistCriteria{}, Entries: []*assessmentv1.ShortlistEntry{}}
 	var criteria []byte
 	var created time.Time
@@ -405,12 +461,28 @@ func (r *Repo) GetShortlist(ctx context.Context, id string) (*assessmentv1.Short
 	return s, rows.Err()
 }
 
-// SetCandidateDecision records the recruiter's call on one candidate.
-func (r *Repo) SetCandidateDecision(ctx context.Context, req *assessmentv1.SetCandidateDecisionRequest) error {
-	switch req.Decision {
+// maxDecisionNotes is the longest note kept against a candidate, in characters.
+const maxDecisionNotes = 2000
+
+func validateDecision(decision, notes string) error {
+	switch decision {
 	case "shortlisted", "rejected", "on_hold", "hired":
 	default:
-		return fmt.Errorf("decision must be shortlisted, rejected, on_hold or hired")
+		return invalidf("decision must be shortlisted, rejected, on_hold or hired")
+	}
+	if utf8.RuneCountInString(notes) > maxDecisionNotes {
+		return invalidf("notes can be at most %d characters", maxDecisionNotes)
+	}
+	return nil
+}
+
+// SetCandidateDecision records the recruiter's call on one candidate.
+func (r *Repo) SetCandidateDecision(ctx context.Context, req *assessmentv1.SetCandidateDecisionRequest) error {
+	if err := validateDecision(req.Decision, req.Notes); err != nil {
+		return err
+	}
+	if !ids.IsUUID(req.ShortlistId) || !ids.IsUUID(req.AttemptId) {
+		return ErrNotFound
 	}
 	ct, err := r.pool.Exec(ctx, `
 		UPDATE shortlist_entries SET decision = $3, notes = $4
@@ -426,7 +498,8 @@ func (r *Repo) SetCandidateDecision(ctx context.Context, req *assessmentv1.SetCa
 }
 
 // ExportResults renders the candidate table as CSV. A shortlist id narrows the
-// export to that shortlist, in rank order.
+// export to that shortlist, with its own ranks and decisions; the shortlist must
+// belong to the test the caller was authorized for.
 func (r *Repo) ExportResults(ctx context.Context, req *assessmentv1.ExportResultsRequest) (*assessmentv1.ExportResultsResponse, error) {
 	var title string
 	if err := r.pool.QueryRow(ctx, `SELECT title FROM assessments WHERE id = $1`, req.AssessmentId).Scan(&title); err != nil {
@@ -436,16 +509,44 @@ func (r *Repo) ExportResults(ctx context.Context, req *assessmentv1.ExportResult
 		return nil, fmt.Errorf("lookup assessment title: %w", err)
 	}
 
-	var summaries []*assessmentv1.AttemptSummary
-	var err error
+	var shortlist *assessmentv1.Shortlist
 	if req.ShortlistId != "" {
-		summaries, err = r.attemptSummaries(ctx, `
-			WHERE at.id IN (SELECT attempt_id FROM shortlist_entries WHERE shortlist_id = $1)`,
-			[]any{req.ShortlistId}, "at.score DESC", 0, 0)
-	} else {
-		summaries, err = r.attemptSummaries(ctx,
-			`WHERE at.assessment_id = $1`, []any{req.AssessmentId}, "at.score DESC", 0, 0)
+		var err error
+		if shortlist, err = r.GetShortlist(ctx, req.ShortlistId); err != nil {
+			return nil, err
+		}
+		if !strings.EqualFold(shortlist.AssessmentId, req.AssessmentId) {
+			return nil, ErrNotFound
+		}
 	}
+
+	summaries, err := r.attemptSummaries(ctx,
+		`WHERE at.assessment_id = $1`, []any{req.AssessmentId}, orderClause("score", "desc"), 0, 0)
+	if err != nil {
+		return nil, err
+	}
+
+	ranks := make([]int, 0, len(summaries))
+	if shortlist == nil {
+		for i := range summaries {
+			ranks = append(ranks, i+1)
+		}
+	} else {
+		byID := make(map[string]*assessmentv1.AttemptSummary, len(summaries))
+		for _, s := range summaries {
+			byID[s.Id] = s
+		}
+		summaries = summaries[:0]
+		for _, e := range shortlist.Entries {
+			if s, ok := byID[e.AttemptId]; ok {
+				s.Decision = e.Decision
+				summaries = append(summaries, s)
+				ranks = append(ranks, int(e.Rank))
+			}
+		}
+	}
+
+	sections, err := r.attemptSections(ctx, req.AssessmentId)
 	if err != nil {
 		return nil, err
 	}
@@ -454,15 +555,18 @@ func (r *Repo) ExportResults(ctx context.Context, req *assessmentv1.ExportResult
 	w := csv.NewWriter(&buf)
 	header := []string{"Rank", "Name", "Email", "Status", "Score", "Max Score",
 		"Percent", "Passed", "Integrity", "Decision", "Started", "Submitted", "Time taken (min)"}
+	for _, sec := range sections {
+		header = append(header, csvSafe(sec.Title+" (marks)"))
+	}
 	if err := w.Write(header); err != nil {
 		return nil, fmt.Errorf("write csv header: %w", err)
 	}
 
 	for i, s := range summaries {
 		row := []string{
-			strconv.Itoa(i + 1),
-			s.UserName,
-			s.UserEmail,
+			strconv.Itoa(ranks[i]),
+			csvSafe(s.UserName),
+			csvSafe(s.UserEmail),
 			s.Status,
 			strconv.FormatFloat(s.Score, 'f', 2, 64),
 			strconv.FormatFloat(s.MaxScore, 'f', 2, 64),
@@ -473,6 +577,9 @@ func (r *Repo) ExportResults(ctx context.Context, req *assessmentv1.ExportResult
 			s.StartedAt,
 			s.SubmittedAt,
 			minutesBetween(s.StartedAt, s.SubmittedAt),
+		}
+		for _, sec := range sections {
+			row = append(row, sectionMarks(s, sec.Id))
 		}
 		if err := w.Write(row); err != nil {
 			return nil, fmt.Errorf("write csv row: %w", err)
@@ -487,6 +594,26 @@ func (r *Repo) ExportResults(ctx context.Context, req *assessmentv1.ExportResult
 		Filename: slugify(title) + "-results.csv",
 		Csv:      buf.String(),
 	}, nil
+}
+
+// sectionMarks is one candidate's marks in one section, or "" when the section
+// was not on their paper (it was added to the test after they started).
+func sectionMarks(s *assessmentv1.AttemptSummary, sectionID string) string {
+	marks, scored := s.SectionScores[sectionID]
+	if _, onPaper := s.SectionMax[sectionID]; !scored && !onPaper {
+		return ""
+	}
+	return strconv.FormatFloat(marks, 'f', 2, 64)
+}
+
+// csvSafe defuses spreadsheet formula injection: a cell starting with = + - @
+// is run as a formula when the file is opened, and candidates choose their own
+// names. For text cells only; a negative mark is a number.
+func csvSafe(s string) string {
+	if s != "" && strings.ContainsRune("=+-@", rune(s[0])) {
+		return "'" + s
+	}
+	return s
 }
 
 func slugify(s string) string {

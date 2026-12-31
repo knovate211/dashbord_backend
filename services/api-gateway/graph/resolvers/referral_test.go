@@ -28,9 +28,9 @@ func TestNormalizeCodeAcceptsWhatPeoplePaste(t *testing.T) {
 		"ASHA4K2P":                           "ASHA4K2P",
 		"asha4k2p":                           "ASHA4K2P",
 		"  ASHA4K2P  ":                       "ASHA4K2P",
-		"https://knovate.com/r/ASHA4K2P":     "ASHA4K2P",
-		"https://knovate.com/r/asha4k2p?x=1": "ASHA4K2P",
-		"knovate.com/r/ASHA4K2P#share":       "ASHA4K2P",
+		"https://knovete.com/r/ASHA4K2P":     "ASHA4K2P",
+		"https://knovete.com/r/asha4k2p?x=1": "ASHA4K2P",
+		"knovete.com/r/ASHA4K2P#share":       "ASHA4K2P",
 		"":                                   "",
 		"not a code":                         "",
 		"ASHA-4K2P":                          "", // the generator never emits a hyphen

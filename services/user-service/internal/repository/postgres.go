@@ -80,26 +80,12 @@ func (r *UserRepository) CreateOrUpdateUser(ctx context.Context, email, name, pa
 	return nil
 }
 
-// EnsureUsersTable creates the users table if missing and seeds the default admin user.
-func (r *UserRepository) EnsureUsersTable(ctx context.Context) error {
-	_, err := r.pool.Exec(ctx, `
-		CREATE TABLE IF NOT EXISTS users (
-			id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-			email      TEXT NOT NULL UNIQUE,
-			name       TEXT NOT NULL,
-			password   TEXT NOT NULL,
-			role       TEXT NOT NULL DEFAULT 'student',
-			created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-			updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
-		);
-	`)
-	if err != nil {
-		return fmt.Errorf("create users table: %w", err)
-	}
-
+// SeedDefaultAdmins adds the two default admin accounts if they are missing.
+// The users table itself comes from the user-service migrations.
+func (r *UserRepository) SeedDefaultAdmins(ctx context.Context) error {
 	// Seed default users. The passwords are hashed here rather than embedded as
 	// literals, so a fresh database never contains a plaintext password.
-	knovatePw, err := pkgauth.HashPassword("knovate123")
+	knovetePw, err := pkgauth.HashPassword("knovate123")
 	if err != nil {
 		return fmt.Errorf("hash seed password: %w", err)
 	}
@@ -110,88 +96,14 @@ func (r *UserRepository) EnsureUsersTable(ctx context.Context) error {
 
 	_, err = r.pool.Exec(ctx, `
 		INSERT INTO users (email, name, password, role)
-		VALUES ('admin@knovate.com', 'Admin User', $1, 'admin'),
+		VALUES ('admin@knovete.com', 'Admin User', $1, 'admin'),
 		       ('admin@skillofied.com', 'Admin User', $2, 'admin')
 		ON CONFLICT (email) DO NOTHING;
-	`, knovatePw, skillofiedPw)
+	`, knovetePw, skillofiedPw)
 	if err != nil {
 		return fmt.Errorf("seed default user: %w", err)
 	}
 
-	return nil
-}
-
-// EnsureProfileTable creates the user_profiles table if missing.
-func (r *UserRepository) EnsureProfileTable(ctx context.Context) error {
-	_, err := r.pool.Exec(ctx, `
-		CREATE TABLE IF NOT EXISTS user_profiles (
-			user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-
-			-- Personal Info
-			gender     TEXT NOT NULL DEFAULT '',
-			dob        TEXT NOT NULL DEFAULT '',
-			whatsapp   TEXT NOT NULL DEFAULT '',
-			phone      TEXT NOT NULL DEFAULT '',
-			experience TEXT NOT NULL DEFAULT '',
-
-			-- Generic Details
-			work_experience          TEXT    NOT NULL DEFAULT '',
-			career_gap               TEXT    NOT NULL DEFAULT '',
-			current_state            TEXT    NOT NULL DEFAULT '',
-			current_city             TEXT    NOT NULL DEFAULT '',
-			preferred_locations      TEXT[]  NOT NULL DEFAULT '{}',
-			github_link              TEXT    NOT NULL DEFAULT '',
-			linkedin_link            TEXT    NOT NULL DEFAULT '',
-			is_working_professional  BOOLEAN NOT NULL DEFAULT FALSE,
-			resume_name              TEXT    NOT NULL DEFAULT '',
-
-			-- 10th Grade
-			edu10_school_name     TEXT NOT NULL DEFAULT '',
-			edu10_year_of_passout TEXT NOT NULL DEFAULT '',
-			edu10_marks_percent   TEXT NOT NULL DEFAULT '',
-
-			-- 12th / PUC / Intermediate / Diploma
-			edu12_school_name     TEXT NOT NULL DEFAULT '',
-			edu12_year_of_passout TEXT NOT NULL DEFAULT '',
-			edu12_marks_percent   TEXT NOT NULL DEFAULT '',
-
-			-- UG Detail
-			ug_university_roll_no TEXT NOT NULL DEFAULT '',
-			ug_college_name       TEXT NOT NULL DEFAULT '',
-			ug_course_name        TEXT NOT NULL DEFAULT '',
-			ug_branch             TEXT NOT NULL DEFAULT '',
-			ug_year_of_passout    TEXT NOT NULL DEFAULT '',
-			ug_marks_percent      TEXT NOT NULL DEFAULT '',
-			ug_cgpa               TEXT NOT NULL DEFAULT '',
-			ug_active_backlogs    TEXT NOT NULL DEFAULT '',
-
-			-- PG Detail
-			pg_has_certificate BOOLEAN NOT NULL DEFAULT FALSE,
-
-			created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-			updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
-		);
-	`)
-	if err != nil {
-		return fmt.Errorf("create user_profiles table: %w", err)
-	}
-	return nil
-}
-
-// EnsureUserCoursesTable creates the user_courses table if missing.
-func (r *UserRepository) EnsureUserCoursesTable(ctx context.Context) error {
-	_, err := r.pool.Exec(ctx, `
-		CREATE TABLE IF NOT EXISTS user_courses (
-			id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-			user_id    UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-			course_id  TEXT NOT NULL,
-			granted_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-			UNIQUE (user_id, course_id)
-		);
-	`)
-	if err != nil {
-		return fmt.Errorf("create user_courses table: %w", err)
-	}
 	return nil
 }
 
@@ -327,36 +239,9 @@ func (r *UserRepository) CheckUserCourseAccess(ctx context.Context, userID, cour
 	return exists, nil
 }
 
-// EnsureQuizTables creates the quiz database tables if they do not exist and
-// syncs the answer keys for every course module from quizAnswerKeys.
-func (r *UserRepository) EnsureQuizTables(ctx context.Context) error {
-	_, err := r.pool.Exec(ctx, `
-		CREATE TABLE IF NOT EXISTS quiz_keys (
-			module_id TEXT NOT NULL,
-			question_id INT NOT NULL,
-			correct_answer TEXT NOT NULL,
-			PRIMARY KEY (module_id, question_id)
-		);
-
-		CREATE TABLE IF NOT EXISTS user_quiz_attempts (
-			user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-			module_id TEXT NOT NULL,
-			score INT NOT NULL,
-			total_questions INT NOT NULL,
-			selected_answers JSONB NOT NULL DEFAULT '{}'::jsonb,
-			completed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-			PRIMARY KEY (user_id, module_id)
-		);
-	`)
-	if err != nil {
-		return fmt.Errorf("create quiz tables: %w", err)
-	}
-
-	// Dynamically add selected_answers column to user_quiz_attempts if database already exists
-	_, _ = r.pool.Exec(ctx, `
-		ALTER TABLE user_quiz_attempts ADD COLUMN IF NOT EXISTS selected_answers JSONB NOT NULL DEFAULT '{}'::jsonb;
-	`)
-
+// SyncQuizKeys makes quiz_keys match quizAnswerKeys for every course module.
+// The quiz tables themselves come from the user-service migrations.
+func (r *UserRepository) SyncQuizKeys(ctx context.Context) error {
 	// Answer keys live in quiz_seed_data.go, generated from the course content
 	// data files. Regenerate that file whenever quiz questions change.
 	if len(quizAnswerKeys) == 0 {

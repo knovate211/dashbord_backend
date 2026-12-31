@@ -121,7 +121,8 @@ jobs:
 
       - name: Package and Copy files to EC2
         run: |
-          tar -czf migrations.tar.gz services/problem-service/migrations services/submission-service/migrations services/progress-service/migrations services/assessment-service/migrations
+          tar -czf migrations.tar.gz services/*/migrations
+          bash scripts/check-deploy-migrations.sh migrations.tar.gz
           scp -o StrictHostKeyChecking=no docker-compose.yml docker-compose.prod.yml migrations.tar.gz ${{ secrets.EC2_USERNAME }}@${{ secrets.EC2_HOST }}:~/app/
 
       - name: SSH and Deploy

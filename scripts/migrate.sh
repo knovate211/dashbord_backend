@@ -15,13 +15,22 @@ DIRECTION="${1:-up}"
 DSN="${POSTGRES_DSN:-postgres://skillofide:password@localhost:5432/skillofide?sslmode=disable}"
 ROOT="$(dirname "$0")/.."
 
+# Must match the db-migrate service in docker-compose.yml: each service keeps
+# its own version table, so the two stay interchangeable.
 SERVICES=(
-  "problem-service"
-  "submission-service"
-  "progress-service"
+  "user-service:schema_migrations_user"
+  "problem-service:schema_migrations_problem"
+  "submission-service:schema_migrations_submission"
+  "progress-service:schema_migrations_progress"
+  "assessment-service:schema_migrations_assessment"
+  "api-gateway:schema_migrations_gateway"
 )
 
-for svc in "${SERVICES[@]}"; do
+case "$DSN" in *\?*) SEP="&" ;; *) SEP="?" ;; esac
+
+for entry in "${SERVICES[@]}"; do
+  svc="${entry%%:*}"
+  table="${entry#*:}"
   MIGRATION_DIR="$ROOT/services/$svc/migrations"
   if [ ! -d "$MIGRATION_DIR" ]; then
     echo "  [skip] No migrations dir for $svc"
@@ -31,7 +40,7 @@ for svc in "${SERVICES[@]}"; do
   echo "  → Running $DIRECTION migrations for $svc..."
   migrate \
     -path "$MIGRATION_DIR" \
-    -database "$DSN" \
+    -database "${DSN}${SEP}x-migrations-table=${table}" \
     "$DIRECTION"
 done
 

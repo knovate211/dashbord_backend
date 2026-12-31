@@ -35,6 +35,16 @@ type CreateCompanyRequest struct {
 	Website string `json:"website"`
 }
 
+// UpdateCompanyRequest changes only the fields that are set. An empty string
+// clears Website or LogoUrl; a company always keeps a name. The slug is fixed at
+// creation.
+type UpdateCompanyRequest struct {
+	Id      string  `json:"id"`
+	Name    *string `json:"name,omitempty"`
+	LogoUrl *string `json:"logo_url,omitempty"`
+	Website *string `json:"website,omitempty"`
+}
+
 type ListCompaniesRequest struct {
 	// UserId, when set, restricts the result to companies the user belongs to.
 	UserId string `json:"user_id,omitempty"`
@@ -56,6 +66,11 @@ type AddCompanyMemberRequest struct {
 	CompanyId string `json:"company_id"`
 	UserId    string `json:"user_id"`
 	Role      string `json:"role"`
+}
+
+type RemoveCompanyMemberRequest struct {
+	CompanyId string `json:"company_id"`
+	UserId    string `json:"user_id"`
 }
 
 type ListCompanyMembersRequest struct {
@@ -158,6 +173,13 @@ type Proctoring struct {
 	TabSwitchLimit    int32 `json:"tab_switch_limit"` // 0 = unlimited
 	BlockCopyPaste    bool  `json:"block_copy_paste"`
 	Webcam            bool  `json:"webcam"`
+	// CaptureWebcam stores a webcam photo every minute and when a breach is
+	// recorded. Off by default: unlike Webcam it keeps images of candidates,
+	// so the candidate is asked for consent first and the images expire.
+	CaptureWebcam bool `json:"capture_webcam"`
+	// RequireScreenShare asks the candidate to share their whole screen and
+	// stores a frame every minute and when they leave the test tab.
+	RequireScreenShare bool `json:"require_screen_share"`
 }
 
 type SectionQuestion struct {
@@ -253,6 +275,9 @@ type GetAssessmentRequest struct {
 }
 
 type ListAssessmentsRequest struct {
+	// MemberId, when set, restricts the result to tests of companies this user
+	// belongs to.
+	MemberId  string `json:"member_id,omitempty"`
 	CompanyId string `json:"company_id,omitempty"`
 	Purpose   string `json:"purpose,omitempty"`
 	Status    string `json:"status,omitempty"`
@@ -291,16 +316,25 @@ type UpsertSectionResponse struct {
 	Id string `json:"id"`
 }
 
+// DeleteSectionRequest names the test as well as the section: the caller was
+// authorized for the test, so the section must be one of its own.
 type DeleteSectionRequest struct {
-	Id      string `json:"id"`
-	ActorId string `json:"actor_id"`
+	Id           string `json:"id"`
+	AssessmentId string `json:"assessment_id"`
+	ActorId      string `json:"actor_id"`
 }
 
 // SetSectionQuestions replaces the whole question list of a section, which is
 // how the builder saves a drag-reordered list in one round trip.
 type SetSectionQuestionsRequest struct {
-	SectionId string             `json:"section_id"`
-	ActorId   string             `json:"actor_id"`
+	SectionId string `json:"section_id"`
+	// AssessmentId is the test the caller was authorized for; the section must
+	// belong to it.
+	AssessmentId string `json:"assessment_id"`
+	ActorId      string `json:"actor_id"`
+	// ActorRole decides whether any private coding problem may be attached.
+	// Anything but "admin", including empty, is held to the company's own.
+	ActorRole string             `json:"actor_role,omitempty"`
 	Questions []*SectionQuestion `json:"questions"`
 }
 
@@ -606,17 +640,29 @@ type ListAttemptsRequest struct {
 	Status       string  `json:"status,omitempty"`
 	MinScore     float64 `json:"min_score,omitempty"`
 	Search       string  `json:"search,omitempty"`
-	SortBy       string  `json:"sort_by,omitempty"`  // score | submitted_at | integrity
+	SortBy       string  `json:"sort_by,omitempty"`  // score | submitted_at | integrity | name
 	SortDir      string  `json:"sort_dir,omitempty"` // asc | desc
 	Page         int32   `json:"page"`
 	PageSize     int32   `json:"page_size"`
 }
 
+// AttemptTimeStats sums up how long a test's submitted attempts took. It covers
+// the whole test, whatever page or filter the caller asked for.
+type AttemptTimeStats struct {
+	Count      int32 `json:"count"`
+	AvgSeconds int64 `json:"avg_seconds"`
+	MinSeconds int64 `json:"min_seconds"`
+	MaxSeconds int64 `json:"max_seconds"`
+	// TimedOut counts attempts the timer ended rather than the candidate.
+	TimedOut int32 `json:"timed_out"`
+}
+
 type ListAttemptsResponse struct {
-	Attempts []*AttemptSummary `json:"attempts"`
-	Total    int32             `json:"total"`
-	Page     int32             `json:"page"`
-	PageSize int32             `json:"page_size"`
+	Attempts  []*AttemptSummary `json:"attempts"`
+	Total     int32             `json:"total"`
+	Page      int32             `json:"page"`
+	PageSize  int32             `json:"page_size"`
+	TimeStats *AttemptTimeStats `json:"time_stats"`
 }
 
 type ProctorEvent struct {
@@ -747,6 +793,8 @@ type AssessmentServiceServer interface {
 	// Companies
 	CreateCompany(context.Context, *CreateCompanyRequest) (*Company, error)
 	ListCompanies(context.Context, *ListCompaniesRequest) (*ListCompaniesResponse, error)
+	UpdateCompany(context.Context, *UpdateCompanyRequest) (*Company, error)
+	RemoveCompanyMember(context.Context, *RemoveCompanyMemberRequest) (*Empty, error)
 	AddCompanyMember(context.Context, *AddCompanyMemberRequest) (*Empty, error)
 	ListCompanyMembers(context.Context, *ListCompanyMembersRequest) (*ListCompanyMembersResponse, error)
 
@@ -809,6 +857,12 @@ func (UnimplementedAssessmentServiceServer) CreateCompany(context.Context, *Crea
 }
 func (UnimplementedAssessmentServiceServer) ListCompanies(context.Context, *ListCompaniesRequest) (*ListCompaniesResponse, error) {
 	return nil, unimpl("ListCompanies")
+}
+func (UnimplementedAssessmentServiceServer) UpdateCompany(context.Context, *UpdateCompanyRequest) (*Company, error) {
+	return nil, unimpl("UpdateCompany")
+}
+func (UnimplementedAssessmentServiceServer) RemoveCompanyMember(context.Context, *RemoveCompanyMemberRequest) (*Empty, error) {
+	return nil, unimpl("RemoveCompanyMember")
 }
 func (UnimplementedAssessmentServiceServer) AddCompanyMember(context.Context, *AddCompanyMemberRequest) (*Empty, error) {
 	return nil, unimpl("AddCompanyMember")
@@ -927,6 +981,8 @@ func (UnimplementedAssessmentServiceServer) Authorize(context.Context, *Authoriz
 type AssessmentServiceClient interface {
 	CreateCompany(ctx context.Context, in *CreateCompanyRequest, opts ...grpc.CallOption) (*Company, error)
 	ListCompanies(ctx context.Context, in *ListCompaniesRequest, opts ...grpc.CallOption) (*ListCompaniesResponse, error)
+	UpdateCompany(ctx context.Context, in *UpdateCompanyRequest, opts ...grpc.CallOption) (*Company, error)
+	RemoveCompanyMember(ctx context.Context, in *RemoveCompanyMemberRequest, opts ...grpc.CallOption) (*Empty, error)
 	AddCompanyMember(ctx context.Context, in *AddCompanyMemberRequest, opts ...grpc.CallOption) (*Empty, error)
 	ListCompanyMembers(ctx context.Context, in *ListCompanyMembersRequest, opts ...grpc.CallOption) (*ListCompanyMembersResponse, error)
 	UpsertMcqQuestion(ctx context.Context, in *UpsertMcqQuestionRequest, opts ...grpc.CallOption) (*UpsertMcqQuestionResponse, error)
@@ -987,6 +1043,12 @@ func (c *assessmentServiceClient) CreateCompany(ctx context.Context, in *CreateC
 }
 func (c *assessmentServiceClient) ListCompanies(ctx context.Context, in *ListCompaniesRequest, opts ...grpc.CallOption) (*ListCompaniesResponse, error) {
 	return invoke[ListCompaniesResponse](c, ctx, "ListCompanies", in, opts)
+}
+func (c *assessmentServiceClient) UpdateCompany(ctx context.Context, in *UpdateCompanyRequest, opts ...grpc.CallOption) (*Company, error) {
+	return invoke[Company](c, ctx, "UpdateCompany", in, opts)
+}
+func (c *assessmentServiceClient) RemoveCompanyMember(ctx context.Context, in *RemoveCompanyMemberRequest, opts ...grpc.CallOption) (*Empty, error) {
+	return invoke[Empty](c, ctx, "RemoveCompanyMember", in, opts)
 }
 func (c *assessmentServiceClient) AddCompanyMember(ctx context.Context, in *AddCompanyMemberRequest, opts ...grpc.CallOption) (*Empty, error) {
 	return invoke[Empty](c, ctx, "AddCompanyMember", in, opts)
@@ -1139,6 +1201,8 @@ var AssessmentService_ServiceDesc = grpc.ServiceDesc{
 	Methods: []grpc.MethodDesc{
 		method("CreateCompany", AssessmentServiceServer.CreateCompany),
 		method("ListCompanies", AssessmentServiceServer.ListCompanies),
+		method("UpdateCompany", AssessmentServiceServer.UpdateCompany),
+		method("RemoveCompanyMember", AssessmentServiceServer.RemoveCompanyMember),
 		method("AddCompanyMember", AssessmentServiceServer.AddCompanyMember),
 		method("ListCompanyMembers", AssessmentServiceServer.ListCompanyMembers),
 		method("UpsertMcqQuestion", AssessmentServiceServer.UpsertMcqQuestion),

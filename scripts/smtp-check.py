@@ -69,7 +69,7 @@ def main() -> int:
     msg = EmailMessage()
     msg["From"] = sender
     msg["To"] = to
-    msg["Subject"] = "Knovate SMTP check"
+    msg["Subject"] = "Knovete SMTP check"
     msg.set_content(
         "If you are reading this, the scholarship funnel can email candidates.\n\n"
         f"Sent through {host}:{port} as {user or 'an unauthenticated relay'}.\n"

@@ -7,7 +7,7 @@ Keep this file current when architecture, ports, env vars or workflows change.
 
 ## 1. What this is
 
-Go microservices backend for the **Skillofide / Knovate** learning platform:
+Go microservices backend for the **Skillofide / Knovete** learning platform:
 coding practice with a real judge, course quizzes, timed assessments
 (scholarship, hiring, certification), admin panel, recruiter portal, live-class
 attendance, and paid enrolment via Cashfree.
@@ -148,7 +148,6 @@ Service addresses: `*_SERVICE_ADDR`, `NOTIFICATION_SERVICE_URL`, `POSTGRES_DSN`,
 - `.github/workflows/deploy-backend.yml`: push to `main` → build all 8 service images + 6 runner images → push to ECR (`skillofide-<name>`) → SSH to EC2 → `docker-compose -f docker-compose.yml -f docker-compose.prod.yml up -d`, then retag runners as `skillofide/runner-<lang>:latest`.
 - Prod uses **Amazon RDS** Postgres (`ap-south-1`). Local postgres is scaled to 0 replicas. Redis/NATS are not exposed publicly.
 - `.github/workflows/validate-problems.yml`: on changes to codegen/judge/sandbox/problem migrations/seeds, runs unit tests and then a content gate. Every reference solution must pass, and every generated starter must **fail**, so no answers leak into starters.
-- `deployments/k8s/` contains partial, older k8s manifests that are not in use.
 
 ---
 
