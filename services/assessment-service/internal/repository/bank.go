@@ -143,7 +143,7 @@ func (r *Repo) ListMcqQuestions(ctx context.Context, req *assessmentv1.ListMcqQu
 		add("difficulty = $%d", req.Difficulty)
 	}
 	if req.Search != "" {
-		add("body ILIKE '%%' || $%d || '%%'", req.Search)
+		add("body ILIKE '%%' || $%d || '%%'", likeLiteral(req.Search))
 	}
 
 	where := ""
@@ -160,7 +160,7 @@ func (r *Repo) ListMcqQuestions(ctx context.Context, req *assessmentv1.ListMcqQu
 		SELECT id, COALESCE(company_id::text, ''), course_id, topic, difficulty, body, kind,
 		       explanation, is_active, created_at
 		FROM   mcq_questions %s
-		ORDER  BY created_at DESC
+		ORDER  BY created_at DESC, id
 		LIMIT $%d OFFSET $%d
 	`, where, len(args)+1, len(args)+2)
 

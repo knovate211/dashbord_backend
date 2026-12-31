@@ -3,6 +3,7 @@ package resolvers
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 )
 
 // writeJSON sends v as the JSON response body with the given status. The REST
@@ -20,6 +21,27 @@ func writeErr(w http.ResponseWriter, code int, msg string) {
 		msg = http.StatusText(code)
 	}
 	writeJSON(w, code, map[string]string{"error": msg})
+}
+
+// writeErrCode is writeErr with a machine-readable code beside the message, for
+// errors a client reacts to rather than only shows. extra adds further fields.
+func writeErrCode(w http.ResponseWriter, status int, msg, code string, extra map[string]string) {
+	body := map[string]string{"error": msg, "code": code}
+	for k, v := range extra {
+		body[k] = v
+	}
+	writeJSON(w, status, body)
+}
+
+// hasNull reports whether any value holds a null character, which Postgres
+// cannot store in text. Checked up front so it is a 400 and not a failed query.
+func hasNull(values ...string) bool {
+	for _, v := range values {
+		if strings.ContainsRune(v, 0) {
+			return true
+		}
+	}
+	return false
 }
 
 // requireRole answers 403 with msg and returns false unless role is one of

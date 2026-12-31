@@ -23,14 +23,20 @@ import (
 type userMailer struct {
 	smtpConfig
 	loginURL string
+	// staffURL is the staff panel's sign-in page, for recruiters. Empty when
+	// ADMIN_BASE_URL is not set; the message then leaves the address out.
+	staffURL string
 	log      *zap.Logger
 }
 
-func NewUserMailer(loginURL string, log *zap.Logger) *userMailer {
+func NewUserMailer(loginURL, adminBaseURL string, log *zap.Logger) *userMailer {
 	m := &userMailer{
 		smtpConfig: loadSMTPConfig(),
 		loginURL:   strings.TrimRight(loginURL, "/") + "/login",
 		log:        log,
+	}
+	if base := strings.TrimRight(strings.TrimSpace(adminBaseURL), "/"); base != "" {
+		m.staffURL = base + "/login"
 	}
 	if m.host == "" {
 		log.Info("welcome email disabled (SMTP_HOST unset) — new accounts are created but not emailed")

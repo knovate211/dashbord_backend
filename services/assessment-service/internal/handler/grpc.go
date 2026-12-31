@@ -50,6 +50,12 @@ func wrap(err error) error {
 		return status.Error(codes.ResourceExhausted, err.Error())
 	case errors.Is(err, repository.ErrNotInvited):
 		return status.Error(codes.PermissionDenied, err.Error())
+	case errors.Is(err, repository.ErrInvalid):
+		return status.Error(codes.InvalidArgument, err.Error())
+	case errors.Is(err, repository.ErrConflict):
+		return status.Error(codes.AlreadyExists, err.Error())
+	case repository.IsUnstorableText(err):
+		return status.Error(codes.InvalidArgument, "the text contains a character that cannot be saved")
 	default:
 		return status.Error(codes.Internal, err.Error())
 	}
@@ -64,6 +70,11 @@ func (h *Handler) CreateCompany(ctx context.Context, req *assessmentv1.CreateCom
 	return c, wrap(err)
 }
 
+func (h *Handler) UpdateCompany(ctx context.Context, req *assessmentv1.UpdateCompanyRequest) (*assessmentv1.Company, error) {
+	c, err := h.repo.UpdateCompany(ctx, req)
+	return c, wrap(err)
+}
+
 func (h *Handler) ListCompanies(ctx context.Context, req *assessmentv1.ListCompaniesRequest) (*assessmentv1.ListCompaniesResponse, error) {
 	out, err := h.repo.ListCompanies(ctx, req)
 	return out, wrap(err)
@@ -71,6 +82,10 @@ func (h *Handler) ListCompanies(ctx context.Context, req *assessmentv1.ListCompa
 
 func (h *Handler) AddCompanyMember(ctx context.Context, req *assessmentv1.AddCompanyMemberRequest) (*assessmentv1.Empty, error) {
 	return empty, wrap(h.repo.AddCompanyMember(ctx, req))
+}
+
+func (h *Handler) RemoveCompanyMember(ctx context.Context, req *assessmentv1.RemoveCompanyMemberRequest) (*assessmentv1.Empty, error) {
+	return empty, wrap(h.repo.RemoveCompanyMember(ctx, req))
 }
 
 func (h *Handler) ListCompanyMembers(ctx context.Context, req *assessmentv1.ListCompanyMembersRequest) (*assessmentv1.ListCompanyMembersResponse, error) {
@@ -157,7 +172,7 @@ func (h *Handler) UpsertSection(ctx context.Context, req *assessmentv1.UpsertSec
 }
 
 func (h *Handler) DeleteSection(ctx context.Context, req *assessmentv1.DeleteSectionRequest) (*assessmentv1.Empty, error) {
-	return empty, wrap(h.repo.DeleteSection(ctx, req.Id))
+	return empty, wrap(h.repo.DeleteSection(ctx, req.AssessmentId, req.Id))
 }
 
 func (h *Handler) SetSectionQuestions(ctx context.Context, req *assessmentv1.SetSectionQuestionsRequest) (*assessmentv1.Empty, error) {

@@ -288,6 +288,9 @@ services:
       # link is built from this, so in production it must be the test portal's
       # public origin — a wrong value sends every applicant nowhere.
       APP_BASE_URL: ${APP_BASE_URL:-http://localhost:5173}
+      # Where company recruiters sign in (the staff panel). Goes in the email a
+      # new recruiter gets; empty leaves the address out.
+      ADMIN_BASE_URL: ${ADMIN_BASE_URL:-http://localhost:5174}
       # Staff alerts for new scholarship applications. Falls back to
       # INQUIRY_NOTIFY_TO when unset.
       SCHOLARSHIP_NOTIFY_TO: ${SCHOLARSHIP_NOTIFY_TO:-admissions@knovete.local}

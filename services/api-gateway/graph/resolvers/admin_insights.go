@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"go.uber.org/zap"
 
 	"github.com/knovate211/api-gateway/middleware"
@@ -23,21 +24,25 @@ import (
 // Audit log
 // ─────────────────────────────────────────────────────────────────────────────
 
-// audit records one admin action. It never fails the request: losing an audit
-// row is bad, but refusing to delete a user because the log insert failed is
-// worse.
 func (h *AdminHandler) audit(ctx context.Context, action, targetID, targetEmail string, detail map[string]interface{}) {
+	recordAudit(ctx, h.Pool, h.Log, action, targetID, targetEmail, detail)
+}
+
+// recordAudit records one staff action. It never fails the request: losing an
+// audit row is bad, but refusing to delete a user because the log insert failed
+// is worse. detail must never hold a password.
+func recordAudit(ctx context.Context, pool *pgxpool.Pool, log *zap.Logger, action, targetID, targetEmail string, detail map[string]interface{}) {
 	actorID := middleware.UserIDFromContext(ctx)
 	if detail == nil {
 		detail = map[string]interface{}{}
 	}
 	raw, _ := json.Marshal(detail)
-	_, err := h.Pool.Exec(context.Background(), `
+	_, err := pool.Exec(context.Background(), `
 		INSERT INTO admin_audit_log (actor_id, actor_email, action, target_id, target_email, detail)
 		VALUES ($1, COALESCE((SELECT email FROM users WHERE id::text = $1), ''), $2, $3, $4, $5::jsonb)
 	`, actorID, action, targetID, targetEmail, string(raw))
 	if err != nil {
-		h.Log.Warn("admin audit insert failed", zap.String("action", action), zap.Error(err))
+		log.Warn("admin audit insert failed", zap.String("action", action), zap.Error(err))
 	}
 }
 
@@ -414,7 +419,15 @@ func (h *AdminHandler) handleBulkUsers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rows, err := h.Pool.Query(ctx, sql, args...)
+	tx, err := h.Pool.Begin(ctx)
+	if err != nil {
+		h.Log.Error("bulk user action failed", zap.String("action", req.Action), zap.Error(err))
+		writeErr(w, http.StatusInternalServerError, "bulk action failed")
+		return
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+
+	rows, err := tx.Query(ctx, sql, args...)
 	if err != nil {
 		h.Log.Error("bulk user action failed", zap.String("action", req.Action), zap.Error(err))
 		writeErr(w, http.StatusInternalServerError, "bulk action failed")
@@ -430,6 +443,25 @@ func (h *AdminHandler) handleBulkUsers(w http.ResponseWriter, r *http.Request) {
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
+		h.Log.Error("bulk user action failed", zap.String("action", req.Action), zap.Error(err))
+		writeErr(w, http.StatusInternalServerError, "bulk action failed")
+		return
+	}
+
+	// Only for the accounts really changed: applicants and candidates in the
+	// selection were skipped above.
+	if req.Action == "delete" || (req.Action == "set_role" && req.Role == "student") {
+		changed := make([]string, 0, len(done))
+		for _, a := range done {
+			changed = append(changed, a.id)
+		}
+		if err := dropMemberships(ctx, tx, changed); err != nil {
+			h.Log.Error("bulk user action failed", zap.String("action", req.Action), zap.Error(err))
+			writeErr(w, http.StatusInternalServerError, "bulk action failed")
+			return
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
 		h.Log.Error("bulk user action failed", zap.String("action", req.Action), zap.Error(err))
 		writeErr(w, http.StatusInternalServerError, "bulk action failed")
 		return

@@ -405,8 +405,11 @@ func (r *Repo) attemptSummaries(ctx context.Context, where string, args []any, o
 		         ) x
 		       ), '{}'::jsonb),
 		       COALESCE((
+		         -- The most recently created shortlist speaks for the candidate.
 		         SELECT se.decision FROM shortlist_entries se
-		         WHERE se.attempt_id = at.id ORDER BY se.rank LIMIT 1
+		         JOIN   shortlists sl ON sl.id = se.shortlist_id
+		         WHERE  se.attempt_id = at.id
+		         ORDER  BY sl.created_at DESC, sl.id LIMIT 1
 		       ), '')
 		FROM   attempts at
 		JOIN   assessments a ON a.id = at.assessment_id

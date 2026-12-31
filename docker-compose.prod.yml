@@ -133,6 +133,7 @@ services:
       # Where a candidate is sent to sit a test. Wrong value = dead links in
       # every scholarship, hiring and certification email.
       APP_BASE_URL: ${APP_BASE_URL}
+      ADMIN_BASE_URL: ${ADMIN_BASE_URL}
       SITE_BASE_URL: ${SITE_BASE_URL}
       SMTP_HOST: ${SMTP_HOST}
       SMTP_PORT: ${SMTP_PORT}

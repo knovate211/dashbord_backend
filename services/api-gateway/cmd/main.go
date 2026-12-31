@@ -154,12 +154,16 @@ func main() {
 	// REST Profile endpoints
 	mux.HandleFunc("/api/profile", handleProfile(userSvcClient, log))
 
+	// Sends new accounts their sign-in details; shared by the admin screens,
+	// online enrolment and the recruiter team screen.
+	accountMailer := resolvers.NewUserMailer(cfg.appBaseURL, cfg.adminBaseURL, log)
+
 	// Admin panel endpoints — require role=admin in JWT
 	if adminPool != nil {
 		adminHandler := &resolvers.AdminHandler{
 			Pool:   adminPool,
 			Log:    log,
-			Mailer: resolvers.NewUserMailer(cfg.appBaseURL, log),
+			Mailer: accountMailer,
 			Exec:   executionv1.NewExecutionServiceClient(execConn),
 			// Saving or deleting a problem drops problem-service's cached copies.
 			Problems: problemv1.NewProblemServiceClient(probConn),
@@ -353,7 +357,11 @@ func main() {
 
 	// Recruiter portal — test authoring, invitations, results and shortlisting.
 	// Role and company-membership checks live inside the handler.
-	recruiterHandler := &resolvers.RecruiterHandler{AssessmentSvc: assessmentSvcClient, Log: log}
+	// Without a database pool, adding a recruiter answers 503 and nothing is
+	// audited; the rest works through assessment-service.
+	recruiterHandler := &resolvers.RecruiterHandler{
+		AssessmentSvc: assessmentSvcClient, Log: log, Pool: adminPool, Mailer: accountMailer,
+	}
 	mux.Handle("/api/recruiter/", recruiterHandler)
 	log.Info("recruiter REST endpoints registered at /api/recruiter/")
 
@@ -459,6 +467,7 @@ type config struct {
 	allowedOrigins         string
 	appBaseURL             string // test portal origin, for scholarship claim links
 	siteBaseURL            string // marketing site origin, for credential verification links
+	adminBaseURL           string // staff panel origin, for the recruiter welcome email
 	databaseURL            string // for admin panel direct DB access
 	devMode                bool
 	logLevel               string
@@ -485,9 +494,12 @@ func loadConfig() config {
 		// site's public origin in production, or every credential on a printed
 		// certificate points at a machine nobody can reach.
 		siteBaseURL: pkgconfig.Env("SITE_BASE_URL", "http://localhost:3000"),
-		databaseURL: pkgconfig.Env("DATABASE_URL", ""), // shared with user-service
-		devMode:     pkgconfig.Env("DEV_MODE", "true") == "true",
-		logLevel:    pkgconfig.Env("LOG_LEVEL", "info"),
+		// Where recruiters sign in. No default: a wrong address in someone's
+		// first email is worse than none, so an unset value is left out.
+		adminBaseURL: pkgconfig.Env("ADMIN_BASE_URL", ""),
+		databaseURL:  pkgconfig.Env("DATABASE_URL", ""), // shared with user-service
+		devMode:      pkgconfig.Env("DEV_MODE", "true") == "true",
+		logLevel:     pkgconfig.Env("LOG_LEVEL", "info"),
 	}
 }
 

@@ -400,7 +400,7 @@ func (h *HiringHandler) provision(ctx context.Context, t *hiringTest, actorID, n
 		h.Log.Error("look up candidate account failed", zap.Error(err))
 		return out, "", errors.New("could not add, please try again")
 	}
-	if existingRole == "admin" || existingRole == "recruiter" {
+	if existingRole == "admin" || existingRole == "recruiter" || existingRole == collegeRoleStaff {
 		return out, "", errors.New("this email belongs to a staff account")
 	}
 
@@ -712,7 +712,7 @@ func (h *HiringHandler) handleClaim(w http.ResponseWriter, r *http.Request) {
 	}
 	// Re-checked here, not only when the candidate was added: an account can
 	// have been promoted since, and a link must never open a staff session.
-	if role == "admin" || role == "recruiter" {
+	if role == "admin" || role == "recruiter" || role == collegeRoleStaff {
 		h.Log.Warn("hiring claim refused for staff account", zap.String("email", email))
 		writeErr(w, http.StatusForbidden, "this link cannot be used — please contact the hiring team")
 		return

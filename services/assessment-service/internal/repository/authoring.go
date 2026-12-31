@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/knovate211/pkg/ids"
 	assessmentv1 "github.com/knovate211/proto/assessment/v1"
 )
 
@@ -16,10 +17,13 @@ import (
 func (r *Repo) CreateAssessment(ctx context.Context, req *assessmentv1.CreateAssessmentRequest) (string, error) {
 	a := req.Assessment
 	if a == nil || strings.TrimSpace(a.Title) == "" {
-		return "", fmt.Errorf("title is required")
+		return "", invalidf("title is required")
 	}
 	if a.DurationMinutes <= 0 {
-		return "", fmt.Errorf("duration_minutes must be positive")
+		return "", invalidf("duration_minutes must be positive")
+	}
+	if a.PassingMarks < 0 {
+		return "", invalidf("passing marks cannot be negative")
 	}
 	proctoring, err := toJSON(a.Proctoring)
 	if err != nil {
@@ -59,6 +63,9 @@ func (r *Repo) UpdateAssessment(ctx context.Context, req *assessmentv1.UpdateAss
 	if a == nil || a.Id == "" {
 		return fmt.Errorf("assessment id is required")
 	}
+	if a.PassingMarks < 0 {
+		return invalidf("passing marks cannot be negative")
+	}
 	// nil, not "{}" — so the COALESCE below keeps whatever is stored when the
 	// caller did not mention proctoring. toJSON cannot express that: a nil
 	// *Proctoring reaches it inside a non-nil interface, so it marshals to the
@@ -86,12 +93,13 @@ func (r *Repo) UpdateAssessment(ctx context.Context, req *assessmentv1.UpdateAss
 	// omission is far more likely than clearing one on purpose. The booleans
 	// are the exception — false is a real choice — so they are only written
 	// when the caller sent the whole object, which is what the admin UI does.
+	// So is the pass mark: 0 means "no pass mark", and a full save may set it.
 	ct, err := r.pool.Exec(ctx, `
 		UPDATE assessments SET
 			title            = COALESCE(NULLIF($2, ''), title),
 			description      = COALESCE(NULLIF($3, ''), description),
 			duration_minutes = CASE WHEN $4 > 0 THEN $4 ELSE duration_minutes END,
-			passing_marks    = CASE WHEN $5 > 0 THEN $5 ELSE passing_marks END,
+			passing_marks    = CASE WHEN $16 OR $5 > 0 THEN $5 ELSE passing_marks END,
 			negative_marking = CASE WHEN $6 > 0 THEN $6 ELSE negative_marking END,
 			shuffle_questions = CASE WHEN $16 THEN $7  ELSE shuffle_questions END,
 			shuffle_options   = CASE WHEN $16 THEN $8  ELSE shuffle_options   END,
@@ -235,9 +243,9 @@ func (r *Repo) loadSections(ctx context.Context, assessmentID string, includeTit
 		return sections, nil
 	}
 
-	ids := make([]string, 0, len(sections))
+	sectionIDs := make([]string, 0, len(sections))
 	for _, s := range sections {
-		ids = append(ids, s.Id)
+		sectionIDs = append(sectionIDs, s.Id)
 	}
 
 	// The preview title/difficulty come from whichever bank the question lives
@@ -253,7 +261,7 @@ func (r *Repo) loadSections(ctx context.Context, assessmentID string, includeTit
 		LEFT   JOIN problems      p ON p.id = sq.problem_id
 		WHERE  sq.section_id = ANY($1::uuid[])
 		ORDER  BY sq.section_id, sq.order_index
-	`, ids)
+	`, sectionIDs)
 	if err != nil {
 		return nil, fmt.Errorf("load section questions: %w", err)
 	}
@@ -290,6 +298,9 @@ func (r *Repo) ListAssessments(ctx context.Context, req *assessmentv1.ListAssess
 	if req.CompanyId != "" {
 		add("a.company_id = $%d", req.CompanyId)
 	}
+	if req.MemberId != "" {
+		add("a.company_id IN (SELECT company_id FROM company_members WHERE user_id = $%d)", req.MemberId)
+	}
 	if req.Purpose != "" {
 		add("a.purpose = $%d", req.Purpose)
 	}
@@ -320,7 +331,7 @@ func (r *Repo) ListAssessments(ctx context.Context, req *assessmentv1.ListAssess
 		FROM   assessments a
 		LEFT   JOIN companies c ON c.id = a.company_id
 		%s
-		ORDER  BY a.created_at DESC
+		ORDER  BY a.created_at DESC, a.id
 		LIMIT $%d OFFSET $%d
 	`, where, len(args)+1, len(args)+2)
 
@@ -478,7 +489,10 @@ func (r *Repo) UpsertSection(ctx context.Context, req *assessmentv1.UpsertSectio
 		return "", fmt.Errorf("assessment id is required")
 	}
 	if s.Kind != "mcq" && s.Kind != "coding" && s.Kind != "descriptive" {
-		return "", fmt.Errorf("section kind must be mcq, coding or descriptive")
+		return "", invalidf("section kind must be mcq, coding or descriptive")
+	}
+	if s.Id != "" && !ids.IsUUID(s.Id) {
+		return "", ErrNotFound
 	}
 
 	var pickCount any
@@ -507,15 +521,16 @@ func (r *Repo) UpsertSection(ctx context.Context, req *assessmentv1.UpsertSectio
 		return id, nil
 	}
 
+	// Matched on the test as well: the caller was only authorized for that one.
 	ct, err := r.pool.Exec(ctx, `
 		UPDATE assessment_sections SET
 			title = $2, kind = $3, order_index = $4, duration_minutes = $5,
 			cutoff_marks = $6, pick_count = $7, pick_topic = $8, pick_difficulty = $9,
 			pick_marks = $10, partial_credit = $11, pick_course = $12
-		WHERE id = $1
+		WHERE id = $1 AND assessment_id = $13
 	`, id, defaultStr(s.Title, "Section"), s.Kind, s.OrderIndex, duration,
 		s.CutoffMarks, pickCount, s.PickTopic, s.PickDifficulty,
-		maxInt32(s.PickMarks, 1), s.PartialCredit, s.PickCourse)
+		maxInt32(s.PickMarks, 1), s.PartialCredit, s.PickCourse, s.AssessmentId)
 	if err != nil {
 		return "", fmt.Errorf("update section: %w", err)
 	}
@@ -525,9 +540,14 @@ func (r *Repo) UpsertSection(ctx context.Context, req *assessmentv1.UpsertSectio
 	return id, nil
 }
 
-// DeleteSection removes a section and its question list.
-func (r *Repo) DeleteSection(ctx context.Context, id string) error {
-	ct, err := r.pool.Exec(ctx, `DELETE FROM assessment_sections WHERE id = $1`, id)
+// DeleteSection removes a section of the given test, with its question list.
+func (r *Repo) DeleteSection(ctx context.Context, assessmentID, id string) error {
+	if !ids.IsUUID(id) || !ids.IsUUID(assessmentID) {
+		return ErrNotFound
+	}
+	ct, err := r.pool.Exec(ctx, `
+		DELETE FROM assessment_sections WHERE id = $1 AND assessment_id = $2
+	`, id, assessmentID)
 	if err != nil {
 		return fmt.Errorf("delete section: %w", err)
 	}
@@ -540,57 +560,8 @@ func (r *Repo) DeleteSection(ctx context.Context, id string) error {
 // SetSectionQuestions replaces a section's whole question list, which is how
 // the builder saves a drag-reordered list in one round trip.
 func (r *Repo) SetSectionQuestions(ctx context.Context, req *assessmentv1.SetSectionQuestionsRequest) error {
-	var kind string
-	var companyID *string
-	err := r.pool.QueryRow(ctx, `
-		SELECT s.kind, a.company_id::text
-		FROM   assessment_sections s JOIN assessments a ON a.id = s.assessment_id
-		WHERE  s.id = $1
-	`, req.SectionId).Scan(&kind, &companyID)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if !ids.IsUUID(req.SectionId) || !ids.IsUUID(req.AssessmentId) {
 		return ErrNotFound
-	}
-	if err != nil {
-		return fmt.Errorf("lookup section kind: %w", err)
-	}
-
-	// A company's test may use its own questions and the platform bank, never
-	// another company's — the same rule drawFromBank applies to random draws.
-	if companyID != nil {
-		var ids []string
-		for _, q := range req.Questions {
-			if q.McqQuestionId != "" {
-				ids = append(ids, q.McqQuestionId)
-			}
-		}
-		if len(ids) > 0 {
-			var foreign int
-			if err := r.pool.QueryRow(ctx, `
-				SELECT COUNT(*) FROM mcq_questions
-				WHERE  id::text = ANY($1) AND company_id IS NOT NULL AND company_id::text <> $2
-			`, ids, *companyID).Scan(&foreign); err != nil {
-				return fmt.Errorf("check question ownership: %w", err)
-			}
-			if foreign > 0 {
-				return fmt.Errorf("%d question(s) belong to another company's bank", foreign)
-			}
-		}
-	}
-
-	// A coding section must hold problem references and an MCQ/descriptive
-	// section must hold bank questions; mixing them would break both the paper
-	// projection and scoring.
-	for i, q := range req.Questions {
-		switch kind {
-		case "coding":
-			if q.ProblemId == "" {
-				return fmt.Errorf("question %d: a coding section needs a problem id", i+1)
-			}
-		default:
-			if q.McqQuestionId == "" {
-				return fmt.Errorf("question %d: a %s section needs a bank question id", i+1, kind)
-			}
-		}
 	}
 
 	tx, err := r.pool.Begin(ctx)
@@ -598,6 +569,34 @@ func (r *Repo) SetSectionQuestions(ctx context.Context, req *assessmentv1.SetSec
 		return fmt.Errorf("begin set section questions: %w", err)
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
+
+	var kind string
+	var companyID *string
+	err = tx.QueryRow(ctx, `
+		SELECT s.kind, a.company_id::text
+		FROM   assessment_sections s JOIN assessments a ON a.id = s.assessment_id
+		WHERE  s.id = $1 AND s.assessment_id = $2
+		FOR    UPDATE OF s
+	`, req.SectionId, req.AssessmentId).Scan(&kind, &companyID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("lookup section kind: %w", err)
+	}
+
+	mcqIDs, problemIDs, err := sectionQuestionIDs(kind, req.Questions)
+	if err != nil {
+		return err
+	}
+	if err := checkMcqs(ctx, tx, derefStr(companyID), mcqIDs); err != nil {
+		return err
+	}
+	// Runs before the delete below, because what is already attached decides
+	// what a recruiter may keep.
+	if err := checkProblems(ctx, tx, req.AssessmentId, derefStr(companyID), req.ActorRole, problemIDs); err != nil {
+		return err
+	}
 
 	if _, err := tx.Exec(ctx, `DELETE FROM section_questions WHERE section_id = $1`, req.SectionId); err != nil {
 		return fmt.Errorf("clear section questions: %w", err)
@@ -612,6 +611,88 @@ func (r *Repo) SetSectionQuestions(ctx context.Context, req *assessmentv1.SetSec
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit set section questions: %w", err)
+	}
+	return nil
+}
+
+// sectionQuestionIDs checks that every question suits the section's kind and
+// returns the ids by bank. A coding section must hold problem references and an
+// MCQ/descriptive section must hold bank questions; mixing them would break both
+// the paper projection and scoring.
+func sectionQuestionIDs(kind string, questions []*assessmentv1.SectionQuestion) (mcqIDs, problemIDs []string, err error) {
+	for i, q := range questions {
+		if q == nil {
+			return nil, nil, invalidf("question %d is empty", i+1)
+		}
+		if kind == "coding" {
+			if !ids.IsUUID(q.ProblemId) || q.McqQuestionId != "" {
+				return nil, nil, invalidf("question %d: a coding section needs a problem id", i+1)
+			}
+			problemIDs = append(problemIDs, strings.ToLower(q.ProblemId))
+			continue
+		}
+		if !ids.IsUUID(q.McqQuestionId) || q.ProblemId != "" {
+			return nil, nil, invalidf("question %d: this section needs a question from the MCQ bank", i+1)
+		}
+		mcqIDs = append(mcqIDs, strings.ToLower(q.McqQuestionId))
+	}
+	return mcqIDs, problemIDs, nil
+}
+
+// checkMcqs refuses bank questions that do not exist or belong elsewhere. A
+// company's test may use its own questions and the platform bank, never another
+// company's — the same rule drawFromBank applies to random draws.
+func checkMcqs(ctx context.Context, tx pgx.Tx, companyID string, mcqIDs []string) error {
+	if len(mcqIDs) == 0 {
+		return nil
+	}
+	var missing, foreign int
+	if err := tx.QueryRow(ctx, `
+		SELECT COUNT(*) FILTER (WHERE m.id IS NULL),
+		       COUNT(*) FILTER (WHERE $2 <> '' AND m.company_id IS NOT NULL AND m.company_id::text <> $2)
+		FROM   (SELECT DISTINCT unnest($1::uuid[]) AS id) want
+		LEFT   JOIN mcq_questions m ON m.id = want.id
+	`, mcqIDs, companyID).Scan(&missing, &foreign); err != nil {
+		return fmt.Errorf("check question ownership: %w", err)
+	}
+	if missing > 0 {
+		return invalidf("%d question(s) no longer exist in the bank", missing)
+	}
+	if foreign > 0 {
+		return invalidf("%d question(s) belong to another company's bank", foreign)
+	}
+	return nil
+}
+
+// checkProblems refuses unknown coding problems and, for anyone but an admin,
+// private ones the test has no claim to. A private problem is allowed when the
+// test's company owns it, or when it is already somewhere in this test: an
+// admin put it there, and re-saving the section must not lose it.
+func checkProblems(ctx context.Context, tx pgx.Tx, assessmentID, companyID, actorRole string, problemIDs []string) error {
+	if len(problemIDs) == 0 {
+		return nil
+	}
+	var missing, barred int
+	if err := tx.QueryRow(ctx, `
+		SELECT COUNT(*) FILTER (WHERE p.id IS NULL),
+		       COUNT(*) FILTER (WHERE p.is_private
+		                          AND COALESCE(p.owner_company_id::text, '') IS DISTINCT FROM NULLIF($2, '')
+		                          AND NOT EXISTS (
+		                              SELECT 1 FROM section_questions sq
+		                              JOIN   assessment_sections s ON s.id = sq.section_id
+		                              WHERE  s.assessment_id = $3 AND sq.problem_id = p.id))
+		FROM   (SELECT DISTINCT unnest($1::uuid[]) AS id) want
+		LEFT   JOIN problems p ON p.id = want.id
+	`, problemIDs, companyID, assessmentID).Scan(&missing, &barred); err != nil {
+		return fmt.Errorf("check problem access: %w", err)
+	}
+	if missing > 0 {
+		return invalidf("%d coding problem(s) no longer exist", missing)
+	}
+	// Worded the same for every private problem, so the answer does not say
+	// whose it is.
+	if barred > 0 && actorRole != "admin" {
+		return invalidf("%d coding problem(s) are private and cannot be used in this test", barred)
 	}
 	return nil
 }
